@@ -1020,8 +1020,8 @@ public class ResultFormatter {
     private static int chunkLoaderMobPriority(ChunkLoaderResult result) {
         if (result.primary().type() != LoaderType.PORTAL) return 2;
         if (result.primary().lazyMonsterCount() > 0
-                || (result.paired() != null && result.paired().lazyMonsterCount() > 0)) return 0;
-        return 1;
+                || (result.paired() != null && result.paired().lazyMonsterCount() > 0)) return 1;
+        return 0;
     }
 
     private static int chunkLoaderSortGroup(ChunkLoaderResult result) {

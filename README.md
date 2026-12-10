@@ -54,13 +54,13 @@ A server-side [Fabric](https://fabricmc.net/) mod for Minecraft that gives admin
 
 ## Installation
 
-1. Install [Fabric Loader](https://fabricmc.net/use/) and [Fabric API](https://modrinth.com/mod/fabric-api) for Minecraft 26.2  
+1. Install [Fabric Loader](https://fabricmc.net/use/) and [Fabric API](https://modrinth.com/mod/fabric-api) for Minecraft 26.4
 2. Drop `entity-detective-<version>.jar` into your `mods/` folder  
 3. No client mod required — server-side only
 
 `/ed` is available as a shorthand alias for `/entitydetective`.
 
-**Permissions:** The singleplayer world owner can use all commands without enabling cheats. On a dedicated server, op level 2 is required by default. If [LuckPerms](https://luckperms.net/) is present, grant the node `entitydetective.command` instead.
+**Permissions:** Op level 2 is required by default. In singleplayer, cheats must be enabled (or the world opened to LAN with commands allowed). With [LuckPerms](https://luckperms.net/), grant `entitydetective.command` to allow access without op, or deny it to block access. If the node is unset, the op level applies.
 
 ---
 
@@ -219,7 +219,9 @@ A mob **won't naturally despawn** if it has been name-tagged, has picked up a gr
 
 | Node | Default | Description |
 |------|---------|-------------|
-| `entitydetective.command` | op level 2 | Access to all `/entitydetective` commands. Singleplayer world owner always has access regardless of cheat setting. |
+| `entitydetective.command` | op level 2 | Access to all `/entitydetective` commands. |
+
+The same permission applies to `/ed`. Fabric's permission identifier is `entitydetective:command`; LuckPerms maps it to the dotted node above. LuckPerms is optional.
 
 ---
 
@@ -227,9 +229,9 @@ A mob **won't naturally despawn** if it has been name-tagged, has picked up a gr
 
 | Dependency | Version |
 |------------|---------|
-| Minecraft | 26.2 |
-| Fabric Loader | ≥ 0.19.3 |
-| Fabric API | ≥ 0.152.1+26.2 |
+| Minecraft | 26.4 |
+| Fabric Loader | ≥ 0.20.1 |
+| Fabric API | ≥ 0.169.3+26.4 |
 | LuckPerms | optional |
 
 ---

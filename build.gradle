@@ -28,8 +28,6 @@ dependencies {
 	// Fabric API. This is technically optional, but you probably want it anyway.
 	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
 
-	// Permissions API — allows LuckPerms/other plugins to control who can run commands
-	include(implementation('me.lucko:fabric-permissions-api:0.7.0'))
 }
 
 processResources {

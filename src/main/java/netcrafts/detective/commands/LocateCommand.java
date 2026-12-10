@@ -1,19 +1,20 @@
 package netcrafts.detective.commands;
 
 import com.mojang.brigadier.CommandDispatcher;
-import com.mojang.brigadier.arguments.DoubleArgumentType;
-import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.tree.LiteralCommandNode;
-import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.suggestion.SuggestionProvider;
 
-import me.lucko.fabric.api.permissions.v0.Permissions;
+import net.fabricmc.fabric.api.permission.v1.PermissionPredicates;
 
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
-import net.minecraft.commands.SharedSuggestionProvider;
+import net.minecraft.commands.arguments.DoubleArgument;
 import net.minecraft.commands.arguments.IdentifierArgument;
+import net.minecraft.commands.arguments.IntegerArgument;
+import net.minecraft.commands.arguments.StringArgument;
+import net.minecraft.commands.suggestions.SuggestLiteralString;
+import net.minecraft.commands.suggestions.SuggestionProviders;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -93,16 +94,16 @@ public class LocateCommand {
     private static final List<String> DIMENSIONS = List.of("overworld", "nether", "end");
 
     private static final SuggestionProvider<CommandSourceStack> CATEGORY_SUGGESTIONS =
-            (ctx, builder) -> SharedSuggestionProvider.suggest(CATEGORIES, builder);
+            SuggestLiteralString.suggestLiteral(CATEGORIES.toArray(new String[0]));
 
     private static final SuggestionProvider<CommandSourceStack> DIM_SUGGESTIONS =
-            (ctx, builder) -> SharedSuggestionProvider.suggest(DIMENSIONS, builder);
+            SuggestLiteralString.suggestLiteral(DIMENSIONS.toArray(new String[0]));
 
     private static final SuggestionProvider<CommandSourceStack> PERSIST_TYPE_SUGGESTIONS =
-            (ctx, builder) -> { PersistenceType.COMMAND_NAMES.forEach(builder::suggest); return builder.buildFuture(); };
+            SuggestLiteralString.suggestLiteral(PersistenceType.COMMAND_NAMES.toArray(new String[0]));
 
     private static PersistenceType parsePersistenceType(CommandContext<CommandSourceStack> ctx) {
-        String name = StringArgumentType.getString(ctx, "persistType");
+        String name = StringArgument.getString(ctx, "persistType");
         PersistenceType t = PersistenceType.fromCommandName(name);
         if (t == null) {
             ctx.getSource().sendFailure(Component.literal(
@@ -112,10 +113,10 @@ public class LocateCommand {
     }
 
     private static final SuggestionProvider<CommandSourceStack> ENTITY_TYPE_SUGGESTIONS =
-            (ctx, builder) -> {
+            SuggestionProviders.serverOnly((server, ctx, builder) -> {
                 java.util.Set<String> keys = new java.util.TreeSet<>();
                 java.util.ArrayList<Entity> buf = new java.util.ArrayList<>();
-                ctx.getSource().getServer().getAllLevels().forEach(level -> {
+                server.getAllLevels().forEach(level -> {
                     buf.clear();
                     level.getEntities(EntityTypeTest.forClass(Entity.class), e -> true, buf);
                     for (Entity e : buf) {
@@ -130,14 +131,14 @@ public class LocateCommand {
                         .filter(k -> k.toLowerCase().contains(remaining))
                         .forEach(builder::suggest);
                 return builder.buildFuture();
-            };
+            });
 
     // Dynamic suggestions: only item types that currently have at least one loaded ItemEntity
     private static final SuggestionProvider<CommandSourceStack> ITEM_TYPE_SUGGESTIONS =
-            (ctx, builder) -> {
+            SuggestionProviders.serverOnly((server, ctx, builder) -> {
                 java.util.Set<String> keys = new java.util.TreeSet<>();
                 java.util.ArrayList<ItemEntity> buf = new java.util.ArrayList<>();
-                ctx.getSource().getServer().getAllLevels().forEach(level -> {
+                server.getAllLevels().forEach(level -> {
                     buf.clear();
                     level.getEntities(EntityTypeTest.forClass(ItemEntity.class), e -> true, buf);
                     for (ItemEntity ie : buf) {
@@ -150,35 +151,23 @@ public class LocateCommand {
                         .filter(k -> k.toLowerCase().contains(remaining))
                         .forEach(builder::suggest);
                 return builder.buildFuture();
-            };
+            });
 
     private static final SuggestionProvider<CommandSourceStack> ONLINE_PLAYER_SUGGESTIONS =
-            (ctx, builder) -> {
-                ctx.getSource().getServer().getPlayerList().getPlayers()
+            SuggestionProviders.serverOnly((server, ctx, builder) -> {
+                server.getPlayerList().getPlayers()
                         .stream().map(p -> p.getName().getString())
                         .forEach(builder::suggest);
                 return builder.buildFuture();
-            };
+            });
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
+        var permission = PermissionPredicates.<CommandSourceStack>require(
+                Identifier.fromNamespaceAndPath("entitydetective", "command"), PermissionLevel.GAMEMASTERS);
         LiteralCommandNode<CommandSourceStack> mainNode = dispatcher.register(
             Commands.literal("entitydetective")
-                .requires(source -> {
-                    // Guard: during command tree serialization the server reference can be null
-                    if (source.getServer() == null) return false;
-                    // Singleplayer world owner always has access regardless of cheat/op setting
-                    if (source.getServer().isSingleplayer()) {
-                        Entity e = source.getEntity();
-                        if (e instanceof ServerPlayer sp
-                                && source.getServer().isSingleplayerOwner(sp.nameAndId())) {
-                            return true;
-                        }
-                    }
-                    // Dedicated server or LAN guest: LuckPerms node or op level 2
-                    @SuppressWarnings("deprecation")
-                    boolean permitted = Permissions.check(source, "entitydetective.command", 2);
-                    return permitted;
-                })
+                // 26.4 rejects custom lambdas here; only vanilla/Fabric permission predicates are allowed
+                .requires(permission)
 
                 // /entitydetective mob cap
                 // /entitydetective mob <category> [--lazy-only] [--persistent] [--world <dim>] [--detail]
@@ -190,7 +179,7 @@ public class LocateCommand {
                     )
 
                     // mob <category> [flags]
-                    .then(Commands.argument("category", StringArgumentType.word())
+                    .then(Commands.argument("category", StringArgument.word())
                         .suggests(CATEGORY_SUGGESTIONS)
                         .executes(ctx -> executeMobSummary(ctx, null, false))
                         .then(Commands.literal("--detail")
@@ -202,11 +191,11 @@ public class LocateCommand {
                                 .executes(ctx -> executeMobDetail(ctx, null, true, false, PersistenceType.ALL))
                             )
                             .then(Commands.literal("--world")
-                                .then(Commands.argument("dim", StringArgumentType.word())
+                                .then(Commands.argument("dim", StringArgument.word())
                                     .suggests(DIM_SUGGESTIONS)
-                                    .executes(ctx -> executeLazyMobList(ctx, StringArgumentType.getString(ctx, "dim"), false))
+                                    .executes(ctx -> executeLazyMobList(ctx, StringArgument.getString(ctx, "dim"), false))
                                     .then(Commands.literal("--detail")
-                                        .executes(ctx -> executeMobDetail(ctx, StringArgumentType.getString(ctx, "dim"), true, false, PersistenceType.ALL))
+                                        .executes(ctx -> executeMobDetail(ctx, StringArgument.getString(ctx, "dim"), true, false, PersistenceType.ALL))
                                     )
                                 )
                             )
@@ -219,34 +208,34 @@ public class LocateCommand {
                         )
                         .then(Commands.literal("--persistent")
                             .executes(ctx -> executePersistentMobList(ctx, null, PersistenceType.ALL))
-                            .then(Commands.argument("persistType", StringArgumentType.word())
+                            .then(Commands.argument("persistType", StringArgument.word())
                                 .suggests(PERSIST_TYPE_SUGGESTIONS)
                                 .executes(ctx -> executePersistentMobList(ctx, null, parsePersistenceType(ctx)))
                                 .then(Commands.literal("--detail")
                                     .executes(ctx -> executeMobDetail(ctx, null, false, true, parsePersistenceType(ctx)))
                                 )
                                 .then(Commands.literal("--world")
-                                    .then(Commands.argument("dim", StringArgumentType.word())
+                                    .then(Commands.argument("dim", StringArgument.word())
                                         .suggests(DIM_SUGGESTIONS)
-                                        .executes(ctx -> executePersistentMobList(ctx, StringArgumentType.getString(ctx, "dim"), parsePersistenceType(ctx)))
+                                        .executes(ctx -> executePersistentMobList(ctx, StringArgument.getString(ctx, "dim"), parsePersistenceType(ctx)))
                                         .then(Commands.literal("--detail")
-                                            .executes(ctx -> executeMobDetail(ctx, StringArgumentType.getString(ctx, "dim"), false, true, parsePersistenceType(ctx)))
+                                            .executes(ctx -> executeMobDetail(ctx, StringArgument.getString(ctx, "dim"), false, true, parsePersistenceType(ctx)))
                                         )
                                     )
                                 )
                             )
                         )
                         .then(Commands.literal("--world")
-                            .then(Commands.argument("dim", StringArgumentType.word())
+                            .then(Commands.argument("dim", StringArgument.word())
                                 .suggests(DIM_SUGGESTIONS)
-                                .executes(ctx -> executeMobSummary(ctx, StringArgumentType.getString(ctx, "dim"), false))
+                                .executes(ctx -> executeMobSummary(ctx, StringArgument.getString(ctx, "dim"), false))
                                 .then(Commands.literal("--detail")
-                                    .executes(ctx -> executeMobDetail(ctx, StringArgumentType.getString(ctx, "dim"), false, false, PersistenceType.ALL))
+                                    .executes(ctx -> executeMobDetail(ctx, StringArgument.getString(ctx, "dim"), false, false, PersistenceType.ALL))
                                 )
                             )
                         )
                         .then(Commands.literal("--range")
-                            .then(Commands.argument("range", IntegerArgumentType.integer(RangeFilter.MIN_RANGE_CHUNKS, RangeFilter.MAX_RANGE_CHUNKS))
+                            .then(Commands.argument("range", IntegerArgument.integer(RangeFilter.MIN_RANGE_CHUNKS, RangeFilter.MAX_RANGE_CHUNKS))
                                 .executes(ctx -> executeMobSummaryRange(ctx))
                                 .then(Commands.literal("--detail")
                                     .executes(ctx -> executeMobDetailRange(ctx, false, false, PersistenceType.ALL))
@@ -265,7 +254,7 @@ public class LocateCommand {
                                 )
                                 .then(Commands.literal("--persistent")
                                     .executes(ctx -> executeMobPersistentListRange(ctx, PersistenceType.ALL))
-                                    .then(Commands.argument("persistType", StringArgumentType.word())
+                                    .then(Commands.argument("persistType", StringArgument.word())
                                         .suggests(PERSIST_TYPE_SUGGESTIONS)
                                         .executes(ctx -> executeMobPersistentListRange(ctx, parsePersistenceType(ctx)))
                                         .then(Commands.literal("--detail")
@@ -289,11 +278,11 @@ public class LocateCommand {
                         .executes(ctx -> executeEntityDetail(ctx, null, false, false))
                     )
                     .then(Commands.literal("--world")
-                        .then(Commands.argument("dim", StringArgumentType.word())
+                        .then(Commands.argument("dim", StringArgument.word())
                             .suggests(DIM_SUGGESTIONS)
-                            .executes(ctx -> executeEntitySummary(ctx, StringArgumentType.getString(ctx, "dim"), false))
+                            .executes(ctx -> executeEntitySummary(ctx, StringArgument.getString(ctx, "dim"), false))
                             .then(Commands.literal("--detail")
-                                .executes(ctx -> executeEntityDetail(ctx, StringArgumentType.getString(ctx, "dim"), false, false))
+                                .executes(ctx -> executeEntityDetail(ctx, StringArgument.getString(ctx, "dim"), false, false))
                             )
                         )
                     )
@@ -303,11 +292,11 @@ public class LocateCommand {
                             .executes(ctx -> executeEntityDetail(ctx, null, false, true))
                         )
                         .then(Commands.literal("--world")
-                            .then(Commands.argument("dim", StringArgumentType.word())
+                            .then(Commands.argument("dim", StringArgument.word())
                                 .suggests(DIM_SUGGESTIONS)
-                                .executes(ctx -> executePersistentEntityList(ctx, StringArgumentType.getString(ctx, "dim")))
+                                .executes(ctx -> executePersistentEntityList(ctx, StringArgument.getString(ctx, "dim")))
                                 .then(Commands.literal("--detail")
-                                    .executes(ctx -> executeEntityDetail(ctx, StringArgumentType.getString(ctx, "dim"), false, true))
+                                    .executes(ctx -> executeEntityDetail(ctx, StringArgument.getString(ctx, "dim"), false, true))
                                 )
                             )
                         )
@@ -318,11 +307,11 @@ public class LocateCommand {
                             .executes(ctx -> executeEntityDetail(ctx, null, true, false))
                         )
                         .then(Commands.literal("--world")
-                            .then(Commands.argument("dim", StringArgumentType.word())
+                            .then(Commands.argument("dim", StringArgument.word())
                                 .suggests(DIM_SUGGESTIONS)
-                                .executes(ctx -> executeLazyEntityList(ctx, StringArgumentType.getString(ctx, "dim"), false))
+                                .executes(ctx -> executeLazyEntityList(ctx, StringArgument.getString(ctx, "dim"), false))
                                 .then(Commands.literal("--detail")
-                                    .executes(ctx -> executeEntityDetail(ctx, StringArgumentType.getString(ctx, "dim"), true, false))
+                                    .executes(ctx -> executeEntityDetail(ctx, StringArgument.getString(ctx, "dim"), true, false))
                                 )
                             )
                         )
@@ -348,21 +337,21 @@ public class LocateCommand {
                                     .executes(ctx -> executeEntityLocate(ctx, true, null, true, false))
                                 )
                                 .then(Commands.literal("--world")
-                                    .then(Commands.argument("dim", StringArgumentType.word())
+                                    .then(Commands.argument("dim", StringArgument.word())
                                         .suggests(DIM_SUGGESTIONS)
-                                        .executes(ctx -> executeEntityLocate(ctx, true, StringArgumentType.getString(ctx, "dim"), false, false))
+                                        .executes(ctx -> executeEntityLocate(ctx, true, StringArgument.getString(ctx, "dim"), false, false))
                                         .then(Commands.literal("--detail")
-                                            .executes(ctx -> executeEntityLocate(ctx, true, StringArgumentType.getString(ctx, "dim"), true, false))
+                                            .executes(ctx -> executeEntityLocate(ctx, true, StringArgument.getString(ctx, "dim"), true, false))
                                         )
                                     )
                                 )
                             )
                             .then(Commands.literal("--world")
-                                .then(Commands.argument("dim", StringArgumentType.word())
+                                .then(Commands.argument("dim", StringArgument.word())
                                     .suggests(DIM_SUGGESTIONS)
-                                    .executes(ctx -> executeEntityLocate(ctx, false, StringArgumentType.getString(ctx, "dim"), false, false))
+                                    .executes(ctx -> executeEntityLocate(ctx, false, StringArgument.getString(ctx, "dim"), false, false))
                                     .then(Commands.literal("--detail")
-                                        .executes(ctx -> executeEntityLocate(ctx, false, StringArgumentType.getString(ctx, "dim"), true, false))
+                                        .executes(ctx -> executeEntityLocate(ctx, false, StringArgument.getString(ctx, "dim"), true, false))
                                     )
                                 )
                             )
@@ -373,7 +362,7 @@ public class LocateCommand {
                                 )
                             )
                             .then(Commands.literal("--range")
-                                .then(Commands.argument("range", IntegerArgumentType.integer(RangeFilter.MIN_RANGE_CHUNKS, RangeFilter.MAX_RANGE_CHUNKS))
+                                .then(Commands.argument("range", IntegerArgument.integer(RangeFilter.MIN_RANGE_CHUNKS, RangeFilter.MAX_RANGE_CHUNKS))
                                     .executes(ctx -> executeEntityLocateRange(ctx, false, false, false))
                                     .then(Commands.literal("--lazy-only")
                                         .executes(ctx -> executeEntityLocateRange(ctx, true, false, false))
@@ -395,7 +384,7 @@ public class LocateCommand {
                         )
                     )
                     .then(Commands.literal("--range")
-                        .then(Commands.argument("range", IntegerArgumentType.integer(RangeFilter.MIN_RANGE_CHUNKS, RangeFilter.MAX_RANGE_CHUNKS))
+                        .then(Commands.argument("range", IntegerArgument.integer(RangeFilter.MIN_RANGE_CHUNKS, RangeFilter.MAX_RANGE_CHUNKS))
                             .executes(ctx -> executeEntityCensus(ctx))
                         )
                     )
@@ -405,23 +394,23 @@ public class LocateCommand {
                     .then(Commands.literal("profile")
                         .then(Commands.literal("all")
                             .executes(ctx -> executeProfileAllGlobal(ctx, 100))
-                            .then(Commands.argument("ticks", IntegerArgumentType.integer(20, 6000))
-                                .executes(ctx -> executeProfileAllGlobal(ctx, IntegerArgumentType.getInteger(ctx, "ticks")))
+                            .then(Commands.argument("ticks", IntegerArgument.integer(20, 6000))
+                                .executes(ctx -> executeProfileAllGlobal(ctx, IntegerArgument.getInteger(ctx, "ticks")))
                             )
                             .then(Commands.literal("--world")
-                                .then(Commands.argument("dim", StringArgumentType.word())
+                                .then(Commands.argument("dim", StringArgument.word())
                                     .suggests(DIM_SUGGESTIONS)
                                     .executes(ctx -> executeProfileAllWorld(ctx, 100))
-                                    .then(Commands.argument("ticks", IntegerArgumentType.integer(20, 6000))
-                                        .executes(ctx -> executeProfileAllWorld(ctx, IntegerArgumentType.getInteger(ctx, "ticks")))
+                                    .then(Commands.argument("ticks", IntegerArgument.integer(20, 6000))
+                                        .executes(ctx -> executeProfileAllWorld(ctx, IntegerArgument.getInteger(ctx, "ticks")))
                                     )
                                 )
                             )
                             .then(Commands.literal("--range")
-                                .then(Commands.argument("range", IntegerArgumentType.integer(RangeFilter.MIN_RANGE_CHUNKS, RangeFilter.MAX_RANGE_CHUNKS))
+                                .then(Commands.argument("range", IntegerArgument.integer(RangeFilter.MIN_RANGE_CHUNKS, RangeFilter.MAX_RANGE_CHUNKS))
                                     .executes(ctx -> executeProfileAll(ctx, 100))
-                                    .then(Commands.argument("ticks", IntegerArgumentType.integer(20, 6000))
-                                        .executes(ctx -> executeProfileAll(ctx, IntegerArgumentType.getInteger(ctx, "ticks")))
+                                    .then(Commands.argument("ticks", IntegerArgument.integer(20, 6000))
+                                        .executes(ctx -> executeProfileAll(ctx, IntegerArgument.getInteger(ctx, "ticks")))
                                     )
                                 )
                             )
@@ -429,38 +418,38 @@ public class LocateCommand {
                         .then(Commands.argument("entityType", IdentifierArgument.id())
                             .suggests(ENTITY_TYPE_SUGGESTIONS)
                             .executes(ctx -> executeProfile(ctx, 100))
-                            .then(Commands.argument("ticks", IntegerArgumentType.integer(20, 6000))
-                                .executes(ctx -> executeProfile(ctx, IntegerArgumentType.getInteger(ctx, "ticks")))
+                            .then(Commands.argument("ticks", IntegerArgument.integer(20, 6000))
+                                .executes(ctx -> executeProfile(ctx, IntegerArgument.getInteger(ctx, "ticks")))
                                 .then(Commands.literal("--range")
-                                    .then(Commands.argument("range", IntegerArgumentType.integer(RangeFilter.MIN_RANGE_CHUNKS, RangeFilter.MAX_RANGE_CHUNKS))
-                                        .executes(ctx -> executeProfileRange(ctx, IntegerArgumentType.getInteger(ctx, "ticks")))
+                                    .then(Commands.argument("range", IntegerArgument.integer(RangeFilter.MIN_RANGE_CHUNKS, RangeFilter.MAX_RANGE_CHUNKS))
+                                        .executes(ctx -> executeProfileRange(ctx, IntegerArgument.getInteger(ctx, "ticks")))
                                     )
                                 )
                                 .then(Commands.literal("--debug")
-                                    .executes(ctx -> executeProfileDebug(ctx, IntegerArgumentType.getInteger(ctx, "ticks")))
+                                    .executes(ctx -> executeProfileDebug(ctx, IntegerArgument.getInteger(ctx, "ticks")))
                                 )
                             )
                             .then(Commands.literal("--world")
-                                .then(Commands.argument("dim", StringArgumentType.word())
+                                .then(Commands.argument("dim", StringArgument.word())
                                     .suggests(DIM_SUGGESTIONS)
                                     .executes(ctx -> executeProfileWorld(ctx, 100))
-                                    .then(Commands.argument("ticks", IntegerArgumentType.integer(20, 6000))
-                                        .executes(ctx -> executeProfileWorld(ctx, IntegerArgumentType.getInteger(ctx, "ticks")))
+                                    .then(Commands.argument("ticks", IntegerArgument.integer(20, 6000))
+                                        .executes(ctx -> executeProfileWorld(ctx, IntegerArgument.getInteger(ctx, "ticks")))
                                     )
                                 )
                             )
                             .then(Commands.literal("--range")
-                                .then(Commands.argument("range", IntegerArgumentType.integer(RangeFilter.MIN_RANGE_CHUNKS, RangeFilter.MAX_RANGE_CHUNKS))
+                                .then(Commands.argument("range", IntegerArgument.integer(RangeFilter.MIN_RANGE_CHUNKS, RangeFilter.MAX_RANGE_CHUNKS))
                                     .executes(ctx -> executeProfileRange(ctx, 100))
-                                    .then(Commands.argument("ticks", IntegerArgumentType.integer(20, 6000))
-                                        .executes(ctx -> executeProfileRange(ctx, IntegerArgumentType.getInteger(ctx, "ticks")))
+                                    .then(Commands.argument("ticks", IntegerArgument.integer(20, 6000))
+                                        .executes(ctx -> executeProfileRange(ctx, IntegerArgument.getInteger(ctx, "ticks")))
                                     )
                                 )
                             )
                             .then(Commands.literal("--debug")
                                 .executes(ctx -> executeProfileDebug(ctx, 100))
-                                .then(Commands.argument("ticks", IntegerArgumentType.integer(20, 6000))
-                                    .executes(ctx -> executeProfileDebug(ctx, IntegerArgumentType.getInteger(ctx, "ticks")))
+                                .then(Commands.argument("ticks", IntegerArgument.integer(20, 6000))
+                                    .executes(ctx -> executeProfileDebug(ctx, IntegerArgument.getInteger(ctx, "ticks")))
                                 )
                             )
                         )
@@ -476,11 +465,11 @@ public class LocateCommand {
                         .executes(ctx -> executeItemDetail(ctx, null, false))
                     )
                     .then(Commands.literal("--world")
-                        .then(Commands.argument("dim", StringArgumentType.word())
+                        .then(Commands.argument("dim", StringArgument.word())
                             .suggests(DIM_SUGGESTIONS)
-                            .executes(ctx -> executeItemSummary(ctx, StringArgumentType.getString(ctx, "dim")))
+                            .executes(ctx -> executeItemSummary(ctx, StringArgument.getString(ctx, "dim")))
                             .then(Commands.literal("--detail")
-                                .executes(ctx -> executeItemDetail(ctx, StringArgumentType.getString(ctx, "dim"), false))
+                                .executes(ctx -> executeItemDetail(ctx, StringArgument.getString(ctx, "dim"), false))
                             )
                         )
                     )
@@ -490,17 +479,17 @@ public class LocateCommand {
                             .executes(ctx -> executeItemDetail(ctx, null, true))
                         )
                         .then(Commands.literal("--world")
-                            .then(Commands.argument("dim", StringArgumentType.word())
+                            .then(Commands.argument("dim", StringArgument.word())
                                 .suggests(DIM_SUGGESTIONS)
-                                .executes(ctx -> executeLazyItemList(ctx, StringArgumentType.getString(ctx, "dim")))
+                                .executes(ctx -> executeLazyItemList(ctx, StringArgument.getString(ctx, "dim")))
                                 .then(Commands.literal("--detail")
-                                    .executes(ctx -> executeItemDetail(ctx, StringArgumentType.getString(ctx, "dim"), true))
+                                    .executes(ctx -> executeItemDetail(ctx, StringArgument.getString(ctx, "dim"), true))
                                 )
                             )
                         )
                     )
                     .then(Commands.literal("--range")
-                        .then(Commands.argument("range", IntegerArgumentType.integer(RangeFilter.MIN_RANGE_CHUNKS, RangeFilter.MAX_RANGE_CHUNKS))
+                        .then(Commands.argument("range", IntegerArgument.integer(RangeFilter.MIN_RANGE_CHUNKS, RangeFilter.MAX_RANGE_CHUNKS))
                             .executes(ctx -> executeItemSummaryRange(ctx))
                             .then(Commands.literal("--detail")
                                 .executes(ctx -> executeItemDetailRange(ctx, false))
@@ -520,26 +509,26 @@ public class LocateCommand {
                                     .executes(ctx -> executeItemLocate(ctx, true, null, true))
                                 )
                                 .then(Commands.literal("--world")
-                                    .then(Commands.argument("dim", StringArgumentType.word())
+                                    .then(Commands.argument("dim", StringArgument.word())
                                         .suggests(DIM_SUGGESTIONS)
-                                        .executes(ctx -> executeItemLocate(ctx, true, StringArgumentType.getString(ctx, "dim"), false))
+                                        .executes(ctx -> executeItemLocate(ctx, true, StringArgument.getString(ctx, "dim"), false))
                                         .then(Commands.literal("--detail")
-                                            .executes(ctx -> executeItemLocate(ctx, true, StringArgumentType.getString(ctx, "dim"), true))
+                                            .executes(ctx -> executeItemLocate(ctx, true, StringArgument.getString(ctx, "dim"), true))
                                         )
                                     )
                                 )
                             )
                             .then(Commands.literal("--world")
-                                .then(Commands.argument("dim", StringArgumentType.word())
+                                .then(Commands.argument("dim", StringArgument.word())
                                     .suggests(DIM_SUGGESTIONS)
-                                    .executes(ctx -> executeItemLocate(ctx, false, StringArgumentType.getString(ctx, "dim"), false))
+                                    .executes(ctx -> executeItemLocate(ctx, false, StringArgument.getString(ctx, "dim"), false))
                                     .then(Commands.literal("--detail")
-                                        .executes(ctx -> executeItemLocate(ctx, false, StringArgumentType.getString(ctx, "dim"), true))
+                                        .executes(ctx -> executeItemLocate(ctx, false, StringArgument.getString(ctx, "dim"), true))
                                     )
                                 )
                             )
                             .then(Commands.literal("--range")
-                                .then(Commands.argument("range", IntegerArgumentType.integer(RangeFilter.MIN_RANGE_CHUNKS, RangeFilter.MAX_RANGE_CHUNKS))
+                                .then(Commands.argument("range", IntegerArgument.integer(RangeFilter.MIN_RANGE_CHUNKS, RangeFilter.MAX_RANGE_CHUNKS))
                                     .executes(ctx -> executeItemLocateRange(ctx, false, false))
                                     .then(Commands.literal("--detail")
                                         .executes(ctx -> executeItemLocateRange(ctx, false, true))
@@ -558,8 +547,8 @@ public class LocateCommand {
                 // /entitydetective hotspot [minMspt] — top-5 entity hotspot scan (20-tick sample, all dimensions)
                 .then(Commands.literal("hotspot")
                     .executes(ctx -> executeHotspot(ctx, 2.0))
-                    .then(Commands.argument("minMspt", DoubleArgumentType.doubleArg(0.0))
-                        .executes(ctx -> executeHotspot(ctx, DoubleArgumentType.getDouble(ctx, "minMspt")))
+                    .then(Commands.argument("minMspt", DoubleArgument.doubleArg(0.0))
+                        .executes(ctx -> executeHotspot(ctx, DoubleArgument.getDouble(ctx, "minMspt")))
                     )
                 )
 
@@ -575,13 +564,13 @@ public class LocateCommand {
                 )
                 // /entitydetective nark <playerName> — profile all entities in 21x21 chunks around target
                 .then(Commands.literal("nark")
-                    .then(Commands.argument("playerName", StringArgumentType.word())
+                    .then(Commands.argument("playerName", StringArgument.word())
                         .suggests(ONLINE_PLAYER_SUGGESTIONS)
                         .executes(ctx -> executeNark(ctx))
                     )
                 )
         );
-        dispatcher.register(Commands.literal("ed").redirect(mainNode));
+        dispatcher.register(Commands.literal("ed").requires(permission).redirect(mainNode));
     }
 
     private static int executeHotspot(CommandContext<CommandSourceStack> ctx, double minMspt) {
@@ -620,7 +609,7 @@ public class LocateCommand {
         if (onCooldown(ctx)) return 0;
         CommandSourceStack source = ctx.getSource();
         try {
-            String playerName = StringArgumentType.getString(ctx, "playerName");
+            String playerName = StringArgument.getString(ctx, "playerName");
             ServerPlayer target = source.getServer().getPlayerList().getPlayerByName(playerName);
             if (target == null) {
                 source.sendFailure(Component.literal("Player '" + playerName + "' is not online."));
@@ -663,7 +652,7 @@ public class LocateCommand {
         if (onCooldown(ctx)) return 0;
         CommandSourceStack source = ctx.getSource();
         try {
-            String categoryName = StringArgumentType.getString(ctx, "category");
+            String categoryName = StringArgument.getString(ctx, "category");
             MobCategory category = Arrays.stream(MobCategory.values())
                     .filter(c -> c.getName().equals(categoryName))
                     .findFirst()
@@ -707,7 +696,7 @@ public class LocateCommand {
         if (onCooldown(ctx)) return 0;
         CommandSourceStack source = ctx.getSource();
         try {
-            String categoryName = StringArgumentType.getString(ctx, "category");
+            String categoryName = StringArgument.getString(ctx, "category");
             MobCategory category = Arrays.stream(MobCategory.values())
                     .filter(c -> c.getName().equals(categoryName))
                     .findFirst()
@@ -752,7 +741,7 @@ public class LocateCommand {
         if (onCooldown(ctx)) return 0;
         CommandSourceStack source = ctx.getSource();
         try {
-            String categoryName = StringArgumentType.getString(ctx, "category");
+            String categoryName = StringArgument.getString(ctx, "category");
             MobCategory category = Arrays.stream(MobCategory.values())
                     .filter(c -> c.getName().equals(categoryName))
                     .findFirst()
@@ -1116,7 +1105,7 @@ public class LocateCommand {
         if (onCooldown(ctx)) return 0;
         CommandSourceStack source = ctx.getSource();
         try {
-            String categoryName = StringArgumentType.getString(ctx, "category");
+            String categoryName = StringArgument.getString(ctx, "category");
             MobCategory category = Arrays.stream(MobCategory.values())
                     .filter(c -> c.getName().equals(categoryName))
                     .findFirst().orElse(null);
@@ -1161,7 +1150,7 @@ public class LocateCommand {
         CommandSourceStack source = ctx.getSource();
         if (RangeFilter.sourceIsNotPlayer(source)) return 0;
         try {
-            String categoryName = StringArgumentType.getString(ctx, "category");
+            String categoryName = StringArgument.getString(ctx, "category");
             MobCategory category = Arrays.stream(MobCategory.values())
                     .filter(c -> c.getName().equals(categoryName))
                     .findFirst().orElse(null);
@@ -1170,7 +1159,7 @@ public class LocateCommand {
                         + ". Valid: " + String.join(", ", CATEGORIES)));
                 return 0;
             }
-            int chunkRange = IntegerArgumentType.getInteger(ctx, "range");
+            int chunkRange = IntegerArgument.getInteger(ctx, "range");
             Vec3 centre = source.getPosition();
             ServerLevel world = source.getLevel();
             var results = EntityQuery.findByCategoryInRange(world, category, lazyOnly, persistent, subType, centre, chunkRange);
@@ -1261,7 +1250,7 @@ public class LocateCommand {
         CommandSourceStack source = ctx.getSource();
         if (RangeFilter.sourceIsNotPlayer(source)) return 0;
         try {
-            int chunkRange = IntegerArgumentType.getInteger(ctx, "range");
+            int chunkRange = IntegerArgument.getInteger(ctx, "range");
             Vec3 centre = source.getPosition();
             ServerLevel world = source.getLevel();
             var results = EntityQuery.findAllItemEntitiesInRange(world, lazyOnly, centre, chunkRange);
@@ -1286,7 +1275,7 @@ public class LocateCommand {
         CommandSourceStack source = ctx.getSource();
         if (RangeFilter.sourceIsNotPlayer(source)) return 0;
         try {
-            String categoryName = StringArgumentType.getString(ctx, "category");
+            String categoryName = StringArgument.getString(ctx, "category");
             MobCategory category = Arrays.stream(MobCategory.values())
                     .filter(c -> c.getName().equals(categoryName))
                     .findFirst().orElse(null);
@@ -1295,7 +1284,7 @@ public class LocateCommand {
                         + ". Valid: " + String.join(", ", CATEGORIES)));
                 return 0;
             }
-            int chunkRange = IntegerArgumentType.getInteger(ctx, "range");
+            int chunkRange = IntegerArgument.getInteger(ctx, "range");
             Vec3 centre = source.getPosition();
             ServerLevel world = source.getLevel();
             var counts = EntityQuery.countEntitiesByCategoryInRange(world, category, false, PersistenceType.ALL, centre, chunkRange);
@@ -1315,7 +1304,7 @@ public class LocateCommand {
         CommandSourceStack source = ctx.getSource();
         if (RangeFilter.sourceIsNotPlayer(source)) return 0;
         try {
-            String categoryName = StringArgumentType.getString(ctx, "category");
+            String categoryName = StringArgument.getString(ctx, "category");
             MobCategory category = Arrays.stream(MobCategory.values())
                     .filter(c -> c.getName().equals(categoryName))
                     .findFirst().orElse(null);
@@ -1324,7 +1313,7 @@ public class LocateCommand {
                         + ". Valid: " + String.join(", ", CATEGORIES)));
                 return 0;
             }
-            int chunkRange = IntegerArgumentType.getInteger(ctx, "range");
+            int chunkRange = IntegerArgument.getInteger(ctx, "range");
             Vec3 centre = source.getPosition();
             ServerLevel world = source.getLevel();
             var counts = EntityQuery.countLazyByCategoryInRange(world, category, persistent, PersistenceType.ALL, centre, chunkRange);
@@ -1344,7 +1333,7 @@ public class LocateCommand {
         CommandSourceStack source = ctx.getSource();
         if (RangeFilter.sourceIsNotPlayer(source)) return 0;
         try {
-            String categoryName = StringArgumentType.getString(ctx, "category");
+            String categoryName = StringArgument.getString(ctx, "category");
             MobCategory category = Arrays.stream(MobCategory.values())
                     .filter(c -> c.getName().equals(categoryName))
                     .findFirst().orElse(null);
@@ -1353,7 +1342,7 @@ public class LocateCommand {
                         + ". Valid: " + String.join(", ", CATEGORIES)));
                 return 0;
             }
-            int chunkRange = IntegerArgumentType.getInteger(ctx, "range");
+            int chunkRange = IntegerArgument.getInteger(ctx, "range");
             Vec3 centre = source.getPosition();
             ServerLevel world = source.getLevel();
             var counts = EntityQuery.countEntitiesByCategoryInRange(world, category, true, subType, centre, chunkRange);
@@ -1386,7 +1375,7 @@ public class LocateCommand {
                     source.sendFailure(Component.literal(ERR_ENTITY + id));
                     return 0;
                 }
-                int chunkRange = IntegerArgumentType.getInteger(ctx, "range");
+                int chunkRange = IntegerArgument.getInteger(ctx, "range");
                 Vec3 centre = source.getPosition();
                 ServerLevel beWorld = source.getLevel();
                 if (tickingOnly) {
@@ -1401,7 +1390,7 @@ public class LocateCommand {
                 return 1;
             }
 
-            int chunkRange = IntegerArgumentType.getInteger(ctx, "range");
+            int chunkRange = IntegerArgument.getInteger(ctx, "range");
             Vec3 centre = source.getPosition();
             ServerLevel world = source.getLevel();
             var results = EntityQuery.findByTypeInRange(world, typeOpt.get(), lazyOnly, centre, chunkRange);
@@ -1421,7 +1410,7 @@ public class LocateCommand {
         CommandSourceStack source = ctx.getSource();
         if (RangeFilter.sourceIsNotPlayer(source)) return 0;
         try {
-            int chunkRange = IntegerArgumentType.getInteger(ctx, "range");
+            int chunkRange = IntegerArgument.getInteger(ctx, "range");
             Vec3 centre = source.getPosition();
             ServerLevel world = source.getLevel();
             var counts = EntityQuery.countAllEntitiesInRange(world, centre, chunkRange);
@@ -1439,7 +1428,7 @@ public class LocateCommand {
         if (RangeFilter.sourceIsNotPlayer(source)) return 0;
         try {
             Identifier id = IdentifierArgument.getId(ctx, "entityType");
-            int chunkRange = IntegerArgumentType.getInteger(ctx, "range");
+            int chunkRange = IntegerArgument.getInteger(ctx, "range");
             Vec3 centre = source.getPosition();
             Optional<EntityType<?>> typeOpt = BuiltInRegistries.ENTITY_TYPE.getOptional(id);
             if (typeOpt.isPresent()) {
@@ -1466,7 +1455,7 @@ public class LocateCommand {
         CommandSourceStack source = ctx.getSource();
         if (RangeFilter.sourceIsNotPlayer(source)) return 0;
         try {
-            int chunkRange = IntegerArgumentType.getInteger(ctx, "range");
+            int chunkRange = IntegerArgument.getInteger(ctx, "range");
             Vec3 centre = source.getPosition();
             EntityProfiler.INSTANCE.startAllTypes(source, ticks,
                     centre, source.getLevel().dimension(), chunkRange);
@@ -1482,7 +1471,7 @@ public class LocateCommand {
         CommandSourceStack source = ctx.getSource();
         try {
             Identifier id = IdentifierArgument.getId(ctx, "entityType");
-            String dimArg = StringArgumentType.getString(ctx, "dim");
+            String dimArg = StringArgument.getString(ctx, "dim");
             ServerLevel world = resolveWorld(source, dimArg);
             if (world == null) {
                 source.sendFailure(Component.literal(ERR_DIM + dimArg));
@@ -1522,7 +1511,7 @@ public class LocateCommand {
     private static int executeProfileAllWorld(CommandContext<CommandSourceStack> ctx, int ticks) {
         CommandSourceStack source = ctx.getSource();
         try {
-            String dimArg = StringArgumentType.getString(ctx, "dim");
+            String dimArg = StringArgument.getString(ctx, "dim");
             ServerLevel world = resolveWorld(source, dimArg);
             if (world == null) {
                 source.sendFailure(Component.literal(ERR_DIM + dimArg));
@@ -1542,7 +1531,7 @@ public class LocateCommand {
         CommandSourceStack source = ctx.getSource();
         if (RangeFilter.sourceIsNotPlayer(source)) return 0;
         try {
-            int chunkRange = IntegerArgumentType.getInteger(ctx, "range");
+            int chunkRange = IntegerArgument.getInteger(ctx, "range");
             Vec3 centre = source.getPosition();
             ServerLevel world = source.getLevel();
             var counts = EntityQuery.countItemsByTypeInRange(world, centre, chunkRange);
@@ -1565,7 +1554,7 @@ public class LocateCommand {
                 source.sendFailure(Component.literal("Unknown item: " + id));
                 return 0;
             }
-            int chunkRange = IntegerArgumentType.getInteger(ctx, "range");
+            int chunkRange = IntegerArgument.getInteger(ctx, "range");
             Vec3 centre = source.getPosition();
             ServerLevel world = source.getLevel();
             var results = EntityQuery.findItemsByTypeInRange(world, id, lazyOnly, centre, chunkRange);

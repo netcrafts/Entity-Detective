@@ -16,10 +16,9 @@
 	},
 	"mixins": ["entity-detective.mixins.json"],
 	"depends": {
-		"fabricloader": ">=0.19.1",
-		"minecraft": "~26.3",
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.4",
 		"java": ">=25",
-		"fabric-api": "*",
-		"fabric-permissions-api-v0": "*"
+		"fabric-api": ">=0.169.3+26.4"
 	}
 }
