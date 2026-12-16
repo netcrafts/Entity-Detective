@@ -56,8 +56,10 @@ public class ChunkLoaderQuery {
      * @param pos     chunk coordinates
      * @param type    the reason this chunk is force-loaded
      * @param dimPath raw MC dimension path, e.g. {@code "overworld"}, {@code "the_nether"}
+     * @param dimensionId full dimension identifier, including namespace
+     * @param lazyMonsterCount lazy monsters attributed to this loader
      */
-    public record LoaderEntry(ChunkPos pos, LoaderType type, String dimPath, long lazyMonsterCount) {}
+    public record LoaderEntry(ChunkPos pos, LoaderType type, String dimPath, String dimensionId, long lazyMonsterCount) {}
 
     /**
      * A reported chunk loader result.
@@ -65,7 +67,11 @@ public class ChunkLoaderQuery {
      * @param primary the anchor entry (always present; Overworld for paired portals)
      * @param paired  the Nether counterpart for paired portal loaders, else {@code null}
      */
-    public record ChunkLoaderResult(LoaderEntry primary, @Nullable LoaderEntry paired) {}
+    public record ChunkLoaderResult(LoaderEntry primary, @Nullable LoaderEntry paired) {
+        public boolean hasLazyMobs() {
+            return primary.lazyMonsterCount() > 0 || (paired != null && paired.lazyMonsterCount() > 0);
+        }
+    }
 
     /**
      * Collects all portal and stasis-chamber chunk loaders across every loaded
@@ -109,7 +115,8 @@ public class ChunkLoaderQuery {
 
             LoaderType found = classifyTickets(list);
             if (found != null) {
-                out.add(new LoaderEntry(ChunkPos.unpack(posLong), found, dimPath, 0L));
+                out.add(new LoaderEntry(ChunkPos.unpack(posLong), found, dimPath,
+                        level.dimension().identifier().toString(), 0L));
             }
         }
     }
@@ -126,7 +133,7 @@ public class ChunkLoaderQuery {
 
         for (int i = 0; i < entries.size(); i++) {
             LoaderEntry entry = entries.get(i);
-            entries.set(i, new LoaderEntry(entry.pos(), entry.type(), entry.dimPath(), countsByLoader[i]));
+            entries.set(i, new LoaderEntry(entry.pos(), entry.type(), entry.dimPath(), entry.dimensionId(), countsByLoader[i]));
         }
     }
 

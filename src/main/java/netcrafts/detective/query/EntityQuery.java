@@ -36,6 +36,41 @@ public class EntityQuery {
     /** Locate result for block entities: one entry per occupied chunk. */
     public record BELocateResult(ChunkPos chunkPos, List<BlockPos> positions) {}
 
+    public record AvailableType(Identifier id, boolean blockEntity) {}
+
+    public static List<AvailableType> availableTypes(ServerLevel world, boolean items, boolean lazyOnly,
+                                                      @Nullable Vec3 centre, int chunkRange) {
+        int cx = centre == null ? 0 : toChunkCoord(centre.x);
+        int cz = centre == null ? 0 : toChunkCoord(centre.z);
+        var types = new java.util.HashSet<AvailableType>();
+        var entities = new ArrayList<Entity>();
+        world.getEntities(EntityTypeTest.forClass(Entity.class),
+                entity -> (!items || entity instanceof ItemEntity)
+                        && (centre == null || inChunkRange(entity, cx, cz, chunkRange))
+                        && (!lazyOnly || ChunkStatusUtil.isLazy(world, entity)), entities);
+        for (var entity : entities) {
+            Identifier id = items && entity instanceof ItemEntity item ? itemEntityKey(item)
+                    : BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
+            if (id != null) types.add(new AvailableType(id, false));
+        }
+        if (!items) {
+            ((ChunkMapAccessor) world.getChunkSource().chunkMap)
+                    .detective_allChunksWithAtLeastStatus(ChunkStatus.FULL).forEach(holder -> {
+                        var chunk = holder.getTickingChunk();
+                        if (chunk == null) return;
+                        var pos = chunk.getPos();
+                        if (centre != null && !inChunkRange(pos, cx, cz, chunkRange)) return;
+                        for (var blockPos : chunk.getBlockEntitiesPos()) {
+                            var block = chunk.getBlockEntity(blockPos);
+                            if (block == null) continue;
+                            Identifier id = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(block.getType());
+                            if (id != null) types.add(new AvailableType(id, true));
+                        }
+                    });
+        }
+        return List.copyOf(types);
+    }
+
     /**
      * Summary row for item_summary: one entry per distinct item type.
      *
@@ -429,8 +464,11 @@ public class EntityQuery {
 
     /** Returns true if the entity's chunk is within chunkRange of (pcx, pcz). */
     private static boolean inChunkRange(Entity entity, int pcx, int pcz, int chunkRange) {
-        ChunkPos ec = ChunkPos.containing(entity.blockPosition());
-        return Math.abs(ec.x() - pcx) <= chunkRange && Math.abs(ec.z() - pcz) <= chunkRange;
+        return inChunkRange(ChunkPos.containing(entity.blockPosition()), pcx, pcz, chunkRange);
+    }
+
+    static boolean inChunkRange(ChunkPos chunk, int pcx, int pcz, int chunkRange) {
+        return Math.abs(chunk.x() - pcx) <= chunkRange && Math.abs(chunk.z() - pcz) <= chunkRange;
     }
 
     /** Registry key lookup declared @Nullable to allow defensive null checks (modded entities may be unregistered). */
@@ -654,8 +692,7 @@ public class EntityQuery {
                     LevelChunk chunk = holder.getTickingChunk();
                     if (chunk == null) return;
                     ChunkPos chunkPos = chunk.getPos();
-                    if (Math.abs(chunkPos.x() - pcx) > chunkRange
-                            || Math.abs(chunkPos.z() - pcz) > chunkRange) return;
+                    if (!inChunkRange(chunkPos, pcx, pcz, chunkRange)) return;
                     if (tickingOnly && !world.shouldTickBlocksAt(chunkPos.pack())) return;
                     chunk.getBlockEntitiesPos().forEach(pos -> {
                         BlockEntity be = chunk.getBlockEntity(pos);

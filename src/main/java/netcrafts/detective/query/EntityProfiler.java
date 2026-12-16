@@ -25,6 +25,8 @@ import org.jetbrains.annotations.Nullable;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.function.Consumer;
 
 /**
  * Singleton that manages two profiling modes:
@@ -56,6 +58,17 @@ public class EntityProfiler {
     private int ticksRequested;
     private int ticksRemaining;
     private @Nullable CommandSourceStack requester;
+    private @Nullable UUID dashboardOwner;
+    private @Nullable Object dashboardConnection;
+    private @Nullable Consumer<DashboardSnapshot> dashboardCompletion;
+    private @Nullable Consumer<List<HotspotResult>> dashboardHotspotCompletion;
+    private @Nullable Runnable dashboardFailure;
+
+    public enum DashboardKind { ENTITY, BLOCK_ENTITY, DIMENSION, DEBUG }
+    public record DashboardRow(DashboardKind kind, String label, long nanos, long count) {}
+    public record DashboardSnapshot(int ticks, boolean debug, List<DashboardRow> rows) {
+        public DashboardSnapshot { rows = List.copyOf(rows); }
+    }
 
     // -------------------------------------------------------------------------
     // Single-type mode fields
@@ -154,6 +167,45 @@ public class EntityProfiler {
 
     private EntityProfiler() {}
 
+    public boolean startDashboard(UUID owner, Object connection, @Nullable EntityType<?> entityType,
+                                  @Nullable BlockEntityType<?> blockEntityType, int ticks,
+                                  @Nullable ResourceKey<Level> dimension, @Nullable Vec3 centre, int range,
+                                  boolean debug, Consumer<DashboardSnapshot> completion, Runnable failure) {
+        if (active) return false;
+        resetState();
+        allTypesMode = entityType == null && blockEntityType == null;
+        targetType = entityType;
+        targetBEType = blockEntityType;
+        targetDim = dimension;
+        chunkRange = dimension == null || centre == null ? -1 : range;
+        if (centre != null) {
+            playerChunkX = (int) Math.floor(centre.x) >> 4;
+            playerChunkZ = (int) Math.floor(centre.z) >> 4;
+        }
+        debugMode = debug;
+        ticksRequested = ticks;
+        ticksRemaining = ticks;
+        dashboardOwner = owner;
+        dashboardConnection = connection;
+        dashboardCompletion = completion;
+        dashboardFailure = failure;
+        active = true;
+        return true;
+    }
+
+    public void cancelDashboard(@Nullable UUID owner, @Nullable Object connection) {
+        if (dashboardOwner == null || (owner != null
+                && (!dashboardOwner.equals(owner) || dashboardConnection != connection))) return;
+        active = false;
+        requester = null;
+        dashboardOwner = null;
+        dashboardConnection = null;
+        dashboardCompletion = null;
+        dashboardHotspotCompletion = null;
+        dashboardFailure = null;
+        resetState();
+    }
+
     // -------------------------------------------------------------------------
     // Query methods (called from EntityTickMixin — hot path, must stay cheap)
     // -------------------------------------------------------------------------
@@ -181,10 +233,8 @@ public class EntityProfiler {
 
     /** Returns true if the entity's chunk is within the active chunk-square range and dimension. */
     public boolean isInRange(Entity entity, Level world) {
-        if (!world.dimension().equals(targetDim)) return false;
         ChunkPos ec = ChunkPos.containing(entity.blockPosition());
-        return Math.abs(ec.x() - playerChunkX) <= chunkRange
-                && Math.abs(ec.z() - playerChunkZ) <= chunkRange;
+        return containsChunk(world.dimension(), ec.x(), ec.z());
     }
 
     /** Returns true if the active session is in all-types mode. */
@@ -211,8 +261,7 @@ public class EntityProfiler {
             BlockPos pos = be.getBlockPos();
             int cx = pos.getX() >> 4;
             int cz = pos.getZ() >> 4;
-            return Math.abs(cx - playerChunkX) <= chunkRange
-                    && Math.abs(cz - playerChunkZ) <= chunkRange;
+            return containsChunk(world.dimension(), cx, cz);
         } else if (targetBEType != null) {
             // Single-BE-type mode
             if (be.getType() != targetBEType) return false;
@@ -225,12 +274,15 @@ public class EntityProfiler {
 
     /** Returns true if the block entity's chunk is within the active chunk-square range and dimension. */
     public boolean isInBERange(BlockEntity be, Level world) {
-        if (!world.dimension().equals(targetDim)) return false;
         BlockPos pos = be.getBlockPos();
         int cx = pos.getX() >> 4;
         int cz = pos.getZ() >> 4;
-        return Math.abs(cx - playerChunkX) <= chunkRange
-                && Math.abs(cz - playerChunkZ) <= chunkRange;
+        return containsChunk(world.dimension(), cx, cz);
+    }
+
+    boolean containsChunk(ResourceKey<Level> dimension, int chunkX, int chunkZ) {
+        return dimension.equals(targetDim) && Math.abs(chunkX - playerChunkX) <= chunkRange
+                && Math.abs(chunkZ - playerChunkZ) <= chunkRange;
     }
 
     // -------------------------------------------------------------------------
@@ -248,16 +300,32 @@ public class EntityProfiler {
                     "A profile is already running. Wait for it to complete."));
             return false;
         }
-        resetState();
-        hotspotMode = true;
-        hotspotThreshold = minMspt;
-        ticksRequested = 20;
-        ticksRemaining = 20;
+        prepareHotspot(minMspt);
         requester = source;
         active = true;
         source.sendSuccess(() -> Component.literal(
                 "Scanning for entity hotspots (20 ticks)..."), false);
         return true;
+    }
+
+    public boolean startDashboardHotspot(UUID owner, Object connection, double minMspt,
+                                         Consumer<List<HotspotResult>> completion, Runnable failure) {
+        if (active) return false;
+        prepareHotspot(minMspt);
+        dashboardOwner = owner;
+        dashboardConnection = connection;
+        dashboardHotspotCompletion = completion;
+        dashboardFailure = failure;
+        active = true;
+        return true;
+    }
+
+    private void prepareHotspot(double minMspt) {
+        resetState();
+        hotspotMode = true;
+        hotspotThreshold = minMspt;
+        ticksRequested = 20;
+        ticksRemaining = 20;
     }
 
     /**
@@ -657,8 +725,12 @@ public class EntityProfiler {
         }
         if (typeId == null) return;
         ChunkPos chunk = ChunkPos.containing(entity.blockPosition());
+        recordHotspotMeasurement(world.dimension(), chunk, typeId, nanos);
+    }
+
+    void recordHotspotMeasurement(ResourceKey<Level> dimension, ChunkPos chunk, Identifier typeId, long nanos) {
         long[] data = hotspotData
-                .computeIfAbsent(world.dimension(), d -> new LinkedHashMap<>())
+                .computeIfAbsent(dimension, d -> new LinkedHashMap<>())
                 .computeIfAbsent(chunk, c -> new LinkedHashMap<>())
                 .computeIfAbsent(typeId, t -> new long[]{0L, 0L});
         data[0] += nanos;
@@ -778,6 +850,52 @@ public class EntityProfiler {
 
     private void completeSession() {
         active = false;
+        if (dashboardHotspotCompletion != null) {
+            var completion = dashboardHotspotCompletion;
+            var failure = dashboardFailure;
+            dashboardOwner = null;
+            dashboardConnection = null;
+            dashboardHotspotCompletion = null;
+            dashboardFailure = null;
+            try {
+                completion.accept(List.copyOf(computeHotspotResults()));
+            } catch (Exception e) {
+                EntityDetective.LOGGER.error("Entity Detective: failed to finalize dashboard hotspot scan", e);
+                if (failure != null) {
+                    try {
+                        failure.run();
+                    } catch (RuntimeException notificationError) {
+                        EntityDetective.LOGGER.error("Entity Detective: failed to report dashboard hotspot failure", notificationError);
+                    }
+                }
+            } finally {
+                resetState();
+            }
+            return;
+        }
+        if (dashboardCompletion != null) {
+            var completion = dashboardCompletion;
+            var failure = dashboardFailure;
+            dashboardOwner = null;
+            dashboardConnection = null;
+            dashboardCompletion = null;
+            dashboardFailure = null;
+            try {
+                completion.accept(dashboardSnapshot());
+            } catch (Exception e) {
+                EntityDetective.LOGGER.error("Entity Detective: failed to finalize dashboard profile", e);
+                if (failure != null) {
+                    try {
+                        failure.run();
+                    } catch (RuntimeException notificationError) {
+                        EntityDetective.LOGGER.error("Entity Detective: failed to report dashboard profile failure", notificationError);
+                    }
+                }
+            } finally {
+                resetState();
+            }
+            return;
+        }
         CommandSourceStack src = requester;
         requester = null;
         if (src == null) return;
@@ -837,5 +955,33 @@ public class EntityProfiler {
             src.sendFailure(Component.literal(
                     "An internal error occurred while finalizing profile. Check server logs."));
         }
+
+    }
+
+    private DashboardSnapshot dashboardSnapshot() {
+        var rows = new java.util.ArrayList<DashboardRow>();
+        if (debugMode) {
+            debugTickCounts.forEach((pos, count) -> rows.add(new DashboardRow(DashboardKind.DEBUG,
+                    pos.getX() + ", " + pos.getY() + ", " + pos.getZ(), 0, count[0])));
+            rows.sort((a, b) -> Long.compare(b.count(), a.count()));
+        } else if (allTypesMode) {
+            perType.forEach((type, data) -> {
+                Identifier id = BuiltInRegistries.ENTITY_TYPE.getKey(type);
+                rows.add(new DashboardRow(DashboardKind.ENTITY,
+                        id != null ? id.toString() : type.getDescriptionId(), data[0], data[1]));
+            });
+            perBEType.forEach((type, data) -> {
+                Identifier id = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(type);
+                rows.add(new DashboardRow(DashboardKind.BLOCK_ENTITY,
+                        id != null ? id.toString() : type.toString(), data[0], data[1]));
+            });
+            rows.sort((a, b) -> Long.compare(b.nanos(), a.nanos()));
+        } else {
+            var measurements = targetBEType != null ? perBEDim : perDim;
+            var kind = targetBEType != null ? DashboardKind.BLOCK_ENTITY : DashboardKind.DIMENSION;
+            measurements.forEach((dim, data) -> rows.add(new DashboardRow(kind,
+                    dim.identifier().toString(), data[0], data[1])));
+        }
+        return new DashboardSnapshot(ticksRequested, debugMode, rows);
     }
 }

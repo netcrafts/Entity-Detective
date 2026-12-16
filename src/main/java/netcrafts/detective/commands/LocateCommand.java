@@ -51,6 +51,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 
 @SuppressWarnings({"null", "java:S2589"})
@@ -66,6 +67,9 @@ public class LocateCommand {
     // 5.5.5 — Per-player cooldown: prevents command spam from stalling the server
     private static final Map<UUID, Long> LAST_USE = new HashMap<>();
     private static final int COOLDOWN_TICKS = 20; // 1 second
+    public static final Predicate<CommandSourceStack> COMMAND_PERMISSION =
+            PermissionPredicates.require(Identifier.fromNamespaceAndPath("entitydetective", "command"),
+                    PermissionLevel.GAMEMASTERS);
 
     /** Called on player disconnect to free the cooldown entry. */
     public static void clearCooldown(UUID playerId) {
@@ -74,16 +78,21 @@ public class LocateCommand {
 
     /** Returns true (and sends a failure message) if the player is on cooldown. Console is never rate-limited. */
     private static boolean onCooldown(CommandContext<CommandSourceStack> ctx) {
-        Entity entity = ctx.getSource().getEntity();
-        if (entity == null) return false; // console source — never rate-limited
+        if (tryAcquireCooldown(ctx.getSource())) return false;
+        ctx.getSource().sendFailure(Component.literal("Command on cooldown, please wait a moment."));
+        return true;
+    }
+
+    public static boolean tryAcquireCooldown(CommandSourceStack source) {
+        Entity entity = source.getEntity();
+        if (entity == null) return true; // console source — never rate-limited
         UUID id = entity.getUUID();
-        long now = ctx.getSource().getServer().getTickCount();
+        long now = source.getServer().getTickCount();
         if (now - LAST_USE.getOrDefault(id, 0L) < COOLDOWN_TICKS) {
-            ctx.getSource().sendFailure(Component.literal("Command on cooldown, please wait a moment."));
-            return true;
+            return false;
         }
         LAST_USE.put(id, now);
-        return false;
+        return true;
     }
 
     private static final List<String> CATEGORIES = Arrays.stream(MobCategory.values())
@@ -162,8 +171,7 @@ public class LocateCommand {
             });
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
-        var permission = PermissionPredicates.<CommandSourceStack>require(
-                Identifier.fromNamespaceAndPath("entitydetective", "command"), PermissionLevel.GAMEMASTERS);
+        var permission = COMMAND_PERMISSION;
         LiteralCommandNode<CommandSourceStack> mainNode = dispatcher.register(
             Commands.literal("entitydetective")
                 // 26.4 rejects custom lambdas here; only vanilla/Fabric permission predicates are allowed
@@ -554,12 +562,21 @@ public class LocateCommand {
 
                 // /entitydetective chunks — list all active portal loaders and stasis chambers
                 .then(Commands.literal("chunks")
-                    .executes(ctx -> executeChunkLoaders(ctx, null))
+                    .executes(ctx -> executeChunkLoaders(ctx, null, false))
+                    .then(Commands.literal("--hasmobs")
+                        .executes(ctx -> executeChunkLoaders(ctx, null, true))
+                    )
                     .then(Commands.literal("loaders")
-                        .executes(ctx -> executeChunkLoaders(ctx, LoaderType.PORTAL))
+                        .executes(ctx -> executeChunkLoaders(ctx, LoaderType.PORTAL, false))
+                        .then(Commands.literal("--hasmobs")
+                            .executes(ctx -> executeChunkLoaders(ctx, LoaderType.PORTAL, true))
+                        )
                     )
                     .then(Commands.literal("stasis")
-                        .executes(ctx -> executeChunkLoaders(ctx, LoaderType.ENDER_PEARL))
+                        .executes(ctx -> executeChunkLoaders(ctx, LoaderType.ENDER_PEARL, false))
+                        .then(Commands.literal("--hasmobs")
+                            .executes(ctx -> executeChunkLoaders(ctx, LoaderType.ENDER_PEARL, true))
+                        )
                     )
                 )
                 // /entitydetective nark <playerName> — profile all entities in 21x21 chunks around target
@@ -586,14 +603,15 @@ public class LocateCommand {
         }
     }
 
-    private static int executeChunkLoaders(CommandContext<CommandSourceStack> ctx, @Nullable LoaderType filter) {
+    private static int executeChunkLoaders(CommandContext<CommandSourceStack> ctx, @Nullable LoaderType filter, boolean hasMobs) {
         if (onCooldown(ctx)) return 0;
         CommandSourceStack source = ctx.getSource();
         try {
             var results = ChunkLoaderQuery.findAll(source.getServer());
-            if (filter != null) {
+            if (filter != null || hasMobs) {
                 results = results.stream()
-                        .filter(r -> r.primary().type() == filter)
+                        .filter(r -> (filter == null || r.primary().type() == filter)
+                                && (!hasMobs || r.hasLazyMobs()))
                         .toList();
             }
             ResultFormatter.sendChunkLoaderResults(source, results);

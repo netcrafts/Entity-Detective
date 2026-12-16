@@ -15,16 +15,14 @@ import netcrafts.detective.query.EntityProfiler;
  * Hooks into Entity.rideTick to time passenger entities for EntityProfiler.
  *
  * <p>Passenger entities are ticked via ServerLevel.tickPassenger → Entity.rideTick,
- * bypassing Level.guardEntityTick entirely. Without this mixin, any entity riding
- * a vehicle (e.g. villagers in minecarts) is invisible to the profiler.
+ * without a separate Level.guardEntityTick call. This mixin records calls to the
+ * base Entity.rideTick method rather than only including them in the vehicle's measurement.
  *
- * <p>Works in tandem with {@link EntityTickMixin}: the two paths are mutually
- * exclusive — ServerLevel skips guardEntityTick for passengers and returns early,
- * so there is no double-counting between the two mixins.
+ * <p>The vehicle's guardEntityTick call includes passenger processing. If both
+ * vehicle and passenger are profiled, their recorded durations therefore overlap.
  *
  * <p>For nested passengers (A → B → C), ServerLevel.tickPassenger recurses
- * after rideTick returns, so each passenger fires its own HEAD/TAIL pair
- * independently — no nesting or overlap.
+ * after rideTick returns, so the individual rideTick calls are not nested.
  *
  * Injection technique adapted from fabric-carpet's Level_tickMixin.
  * @see <a href="https://github.com/gnembon/fabric-carpet">fabric-carpet</a>

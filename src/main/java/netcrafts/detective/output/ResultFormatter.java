@@ -231,7 +231,7 @@ public class ResultFormatter {
         return line;
     }
 
-    private static String persistenceReason(Entity entity) {
+    public static String persistenceReason(Entity entity) {
         if (!(entity instanceof Mob mob)) return "non-mob";
         if (mob.hasCustomName() && mob.isPersistenceRequired()) return "name tagged";
         if (mob.isLeashed()) return "leashed";
@@ -1006,7 +1006,7 @@ public class ResultFormatter {
         }
     }
 
-    private static Comparator<ChunkLoaderResult> chunkLoaderResultOrder() {
+    public static Comparator<ChunkLoaderResult> chunkLoaderResultOrder() {
         return Comparator.comparingInt(ResultFormatter::chunkLoaderMobPriority)
             .thenComparingInt(ResultFormatter::chunkLoaderSortGroup)
                 .thenComparing(result -> chunkLoaderSortEntry(result).dimPath())
@@ -1019,8 +1019,7 @@ public class ResultFormatter {
 
     private static int chunkLoaderMobPriority(ChunkLoaderResult result) {
         if (result.primary().type() != LoaderType.PORTAL) return 2;
-        if (result.primary().lazyMonsterCount() > 0
-                || (result.paired() != null && result.paired().lazyMonsterCount() > 0)) return 1;
+        if (result.hasLazyMobs()) return 1;
         return 0;
     }
 

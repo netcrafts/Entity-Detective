@@ -12,7 +12,8 @@
 	"icon": "assets/entity-detective/icon.png",
 	"environment": "*",
 	"entrypoints": {
-		"main": ["netcrafts.detective.EntityDetective"]
+		"main": ["netcrafts.detective.EntityDetective"],
+		"client": ["netcrafts.detective.client.EntityDetectiveClient"]
 	},
 	"mixins": ["entity-detective.mixins.json"],
 	"depends": {

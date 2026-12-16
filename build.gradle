@@ -8,6 +8,11 @@ group = project.maven_group
 
 repositories {
 	mavenCentral()
+	maven {
+		name = 'Modrinth'
+		url = 'https://api.modrinth.com/maven'
+		content { includeGroup 'maven.modrinth' }
+	}
 }
 
 loom {
@@ -28,6 +33,15 @@ dependencies {
 	// Fabric API. This is technically optional, but you probably want it anyway.
 	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
 
+	// Client-only and provided by the player; never bundled in the server JAR.
+	compileOnly "maven.modrinth:tcdcommons:${project.tcdcommons_version}"
+	testImplementation "maven.modrinth:tcdcommons:${project.tcdcommons_version}"
+	testImplementation 'org.junit.jupiter:junit-jupiter:5.12.2'
+	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+test {
+	useJUnitPlatform()
 }
 
 processResources {

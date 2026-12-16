@@ -4,7 +4,7 @@
 [![GitHub downloads](https://img.shields.io/github/downloads/netcrafts/Entity-Detective/total?label=Downloads&logo=github)](https://github.com/netcrafts/Entity-Detective/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A server-side [Fabric](https://fabricmc.net/) mod for Minecraft that gives admins commands to locate, audit, diagnose, and **profile** entity accumulation, and detect active chunk loaders.
+A [Fabric](https://fabricmc.net/) mod for Minecraft that gives admins server-side commands to locate, audit, diagnose, and **profile** entity accumulation, and detect active chunk loaders. An optional client dashboard provides graphical views of these diagnostics.
 
 > Replaces the limited `/execute as @e[type=...]` datapack approach. Works cross-dimension, respects LuckPerms, and shows live mob cap data. Use `/ed` as a shorthand alias for `/entitydetective`.
 
@@ -45,7 +45,7 @@ A server-side [Fabric](https://fabricmc.net/) mod for Minecraft that gives admin
 │                                Colour-coded green (<5 ms) / yellow (5–15 ms) / red (≥15 ms)
 │                                Chunks below 2 ms are filtered out. Chunk coords are clickable /tp links.
 │
-└── chunks                     — Detect active chunk loaders across all dimensions
+└── chunks [loaders|stasis] [--hasmobs] — Detect active chunk loaders across all dimensions
         Portal loaders shown as paired OW ↔ Nether lines; stasis chambers listed separately
         Coordinates are clickable /tp suggestions when you are in the matching dimension
 ```
@@ -56,11 +56,24 @@ A server-side [Fabric](https://fabricmc.net/) mod for Minecraft that gives admin
 
 1. Install [Fabric Loader](https://fabricmc.net/use/) and [Fabric API](https://modrinth.com/mod/fabric-api) for Minecraft 26.4
 2. Drop `entity-detective-<version>.jar` into your `mods/` folder  
-3. No client mod required — server-side only
+3. No client mod is required for chat commands
 
 `/ed` is available as a shorthand alias for `/entitydetective`.
 
 **Permissions:** Op level 2 is required by default. In singleplayer, cheats must be enabled (or the world opened to LAN with commands allowed). With [LuckPerms](https://luckperms.net/), grant `entitydetective.command` to allow access without op, or deny it to block access. If the node is unset, the op level applies.
+
+### Optional client dashboard
+
+Install Entity Detective and [TCDCommons API 5.11.0 for Minecraft 26.4](https://modrinth.com/project/Eldc1g37) on the client, and Entity Detective on the server. TCDCommons is not required on a dedicated server. Press **F10** to open the dashboard; change the binding in Controls if needed. Earlier dashboard builds may retain their saved binding.
+
+- **Mobs:** View mob caps and filtered mob counts.
+- **Entities:** Browse summaries, locate entities and block entities, profile ticking costs, or run a hotspot scan. Profiling supports a dimension, range, or selected player. Hotspots rank each chunk by its dominant entity type, not its combined cost.
+- **Items:** Summarize or locate dropped items by type and dimension.
+- **Chunks:** View portal loaders and stasis chambers. **Has lazy mobs** is enabled by default; turn it off to see all loaders, or use `--hasmobs` with chunk commands in chat.
+
+Use the controls to filter results, and the circular arrow to refresh. Locate dropdowns show matching types currently loaded on the server; clicking a summary or profile result opens its Locate view. Clicking `minecraft:item` in a profile opens the Items summary instead. Highlighted coordinates in your current dimension suggest a teleport command.
+
+The dashboard uses the same permissions and cooldowns as chat commands. Profiling and hotspot scans start only when requested and continue if the dashboard closes.  Chat commands also work without the client mod.
 
 ---
 
@@ -75,6 +88,7 @@ A server-side [Fabric](https://fabricmc.net/) mod for Minecraft that gives admin
 | `--detail` | Expand output to a chunk-grouped list; each line is a clickable `/tp`. When combined with `--persistent`, shows the persistence reason per entity. **Must be the last flag.** |
 | `--ticking-only` | *(block entity locate only)* Runs a short observation window and returns only positions that actually ticked — useful for finding which block entities in a large farm are still active. |
 | `--debug` | *(block entity profile only)* Reports per-position tick counts instead of aggregate MSPT — useful for diagnosing uneven load across many instances of the same type. |
+| `--hasmobs` | *(chunks only)* Show only loaders with attributed lazy mobs at either endpoint. Works with `/ed chunks`, `/ed chunks loaders`, and `/ed chunks stasis`. |
 
 ---
 
@@ -138,6 +152,15 @@ Coordinates are **green and clickable** when you are in the matching dimension, 
 
 ---
 
+## What's new in Entity Detective 3.0.0
+
+- The optional client dashboard adds Mobs, Entities, Items and Chunks tabs, with filtering, profiling, hotspot scans, loaded-type lookup and teleport suggestions.
+- Press **F10** to open the dashboard; the key is configurable in Controls. Install Entity Detective and TCDCommons API on the client and Entity Detective on the server.
+- Use `--hasmobs` with chunk commands to filter for loaders with lazy mobs. The dashboard enables this filter by default.
+- Server-side chat commands remain available without a client mod or TCDCommons.
+
+---
+
 ## What's new in Entity Detective 2.6.1
 
 ### `/entitydetective hotspot` — Entity cost hotspot scanner
@@ -196,6 +219,12 @@ Profile results for modded entity and block entity types now show a `[modid]` pr
 ---
 
 ## Concepts
+
+### Profiling passenger entities
+
+Entity Detective's entity profiler separately records passenger ticks that call the base `Entity.rideTick` method, such as villagers riding minecarts. In the inspected fabric-carpet v26.1 source, the per-entity profiler does not record passengers as separate entity rows; their tick time is included in the vehicle's measurement instead. This comparison applies to that Carpet version, not necessarily later versions.
+
+Entity Detective's vehicle timing also includes its passengers, while passenger ticks are recorded separately. Consequently, when both are included in an all-types profile, passenger time can be counted twice in the total MSPT. The separate passenger row improves visibility, but does not make the overall timing necessarily more accurate.
 
 ### Chunk loaders
 
