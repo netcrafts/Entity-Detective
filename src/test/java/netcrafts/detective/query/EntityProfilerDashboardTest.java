@@ -7,10 +7,13 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
 
 import java.util.UUID;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -21,6 +24,115 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class EntityProfilerDashboardTest {
+    @Test
+    void scheduledLocateObservesOnlyMatchingPositionsWithinScopeAndReleasesProfiler() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        var profiler = EntityProfiler.INSTANCE;
+        var owner = UUID.randomUUID();
+        var connection = new Object();
+        var result = new AtomicReference<EntityProfiler.ScheduledLocateResult>();
+        try {
+            assertTrue(profiler.startScheduledLocate(owner, connection, Blocks.REPEATER, null,
+                    Level.OVERWORLD, new Vec3(0, 64, 0), 0, result::set, () -> {}));
+            assertFalse(profiler.startDashboard(owner, connection, null, null, 1, null, null, 0,
+                    false, ignored -> {}, () -> {}));
+            profiler.observeScheduledBlock(Blocks.REPEATER, Level.OVERWORLD, new BlockPos(1, 64, 1));
+            profiler.observeScheduledBlock(Blocks.REPEATER, Level.OVERWORLD, new BlockPos(1, 64, 1));
+            profiler.observeScheduledBlock(Blocks.REPEATER, Level.OVERWORLD, new BlockPos(16, 64, 1));
+            profiler.observeScheduledBlock(Blocks.REPEATER, Level.NETHER, new BlockPos(1, 64, 1));
+            profiler.observeScheduledBlock(Blocks.STONE, Level.OVERWORLD, new BlockPos(2, 64, 2));
+            profiler.observeScheduledFluid(Fluids.LAVA, Level.OVERWORLD, new BlockPos(3, 64, 3));
+            for (int i = 0; i < 99; i++) profiler.onServerTick(null);
+            assertNull(result.get());
+            profiler.onServerTick(null);
+            assertEquals(List.of(new EntityProfiler.ScheduledPosition(Level.OVERWORLD, new BlockPos(1, 64, 1))),
+                    result.get().positions());
+            assertFalse(result.get().truncated());
+            assertTrue(profiler.startScheduledLocate(owner, connection, null, Fluids.LAVA,
+                    null, null, 0, result::set, () -> {}));
+            profiler.observeScheduledFluid(Fluids.LAVA, Level.OVERWORLD, BlockPos.ZERO);
+            profiler.observeScheduledFluid(Fluids.LAVA, Level.NETHER, BlockPos.ZERO);
+            for (int i = 0; i < 100; i++) profiler.onServerTick(null);
+            assertEquals(2, result.get().positions().size());
+            assertEquals(2, result.get().byDimension().size());
+        } finally {
+            profiler.cancelScheduledLocate();
+        }
+    }
+
+    @Test
+    void scheduledLocateBoundsUniquePositionsAndSupportsCancellation() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        var profiler = EntityProfiler.INSTANCE;
+        var result = new AtomicReference<EntityProfiler.ScheduledLocateResult>();
+        var owner = UUID.randomUUID();
+        var connection = new Object();
+        try {
+            assertTrue(profiler.startScheduledLocate(owner, connection, Blocks.REPEATER, null,
+                    null, null, 0, result::set, () -> {}));
+            for (int i = 0; i < EntityProfiler.MAX_SCHEDULED_POSITIONS; i++)
+                profiler.observeScheduledBlock(Blocks.REPEATER, Level.OVERWORLD, new BlockPos(i, 0, 0));
+            profiler.observeScheduledBlock(Blocks.REPEATER, Level.OVERWORLD, BlockPos.ZERO);
+            profiler.observeScheduledBlock(Blocks.REPEATER, Level.OVERWORLD,
+                    new BlockPos(EntityProfiler.MAX_SCHEDULED_POSITIONS, 0, 0));
+            for (int i = 0; i < 100; i++) profiler.onServerTick(null);
+            assertEquals(EntityProfiler.MAX_SCHEDULED_POSITIONS, result.get().positions().size());
+            assertTrue(result.get().truncated());
+            assertTrue(profiler.startScheduledLocate(owner, connection, Blocks.REPEATER, null,
+                    null, null, 0, result::set, () -> {}));
+            profiler.cancelDashboard(owner, connection);
+            assertTrue(profiler.startDashboard(owner, connection, null, null, 1,
+                    null, null, 0, false, ignored -> {}, () -> {}));
+        } finally {
+            profiler.cancelScheduledLocate();
+            profiler.cancelDashboard(null, null);
+        }
+    }
+
+    @Test
+    void scheduledTicksRespectScopeAndAreClearedBetweenSessions() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        var profiler = EntityProfiler.INSTANCE;
+        var result = new AtomicReference<EntityProfiler.DashboardSnapshot>();
+        var owner = UUID.randomUUID();
+        var connection = new Object();
+        try {
+            assertFalse(profiler.shouldTimeScheduledTick(Level.OVERWORLD, BlockPos.ZERO));
+            assertTrue(profiler.startDashboard(owner, connection, null, null, 2, Level.OVERWORLD,
+                    new Vec3(0, 64, 0), 0, false, result::set, () -> {}));
+            assertTrue(profiler.shouldTimeScheduledTick(Level.OVERWORLD, new BlockPos(15, 64, 15)));
+            assertFalse(profiler.shouldTimeScheduledTick(Level.OVERWORLD, new BlockPos(-1, 64, 0)));
+            assertFalse(profiler.shouldTimeScheduledTick(Level.NETHER, BlockPos.ZERO));
+            profiler.recordScheduledBlock(Blocks.REPEATER, 100);
+            profiler.recordScheduledBlock(Blocks.REPEATER, 200);
+            profiler.recordScheduledFluid(Fluids.LAVA, 500);
+            profiler.onServerTick(null);
+            profiler.onServerTick(null);
+            assertEquals(EntityProfiler.DashboardKind.SCHEDULED_FLUID, result.get().rows().getFirst().kind());
+            assertEquals("minecraft:lava", result.get().rows().getFirst().label());
+            assertEquals(2, result.get().rows().get(1).count());
+            assertEquals(300, result.get().rows().get(1).nanos());
+            assertTrue(profiler.startDashboard(owner, connection, null, null, 1, null, null, 0,
+                    false, result::set, () -> {}));
+            assertTrue(profiler.shouldTimeScheduledTick(Level.NETHER, BlockPos.ZERO));
+            profiler.onServerTick(null);
+            assertTrue(result.get().rows().isEmpty());
+            var pig = BuiltInRegistries.ENTITY_TYPE.getOptional(Identifier.fromNamespaceAndPath("minecraft", "pig"))
+                    .orElseThrow();
+            assertTrue(profiler.startDashboard(owner, connection, pig,
+                    null, 1, null, null, 0, false, result::set, () -> {}));
+            assertFalse(profiler.shouldTimeScheduledTick(Level.OVERWORLD, BlockPos.ZERO));
+            profiler.onServerTick(null);
+            assertTrue(profiler.startDashboardHotspot(owner, connection, 0, ignored -> {}, () -> {}));
+            assertFalse(profiler.shouldTimeScheduledTick(Level.OVERWORLD, BlockPos.ZERO));
+        } finally {
+            profiler.cancelDashboard(null, null);
+        }
+    }
+
     @Test
     void dashboardHotspotUsesTheCommandRankingAndThreshold() {
         SharedConstants.tryDetectVersion();

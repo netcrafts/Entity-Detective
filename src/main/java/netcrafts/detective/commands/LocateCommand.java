@@ -333,6 +333,8 @@ public class LocateCommand {
 
                     // entity locate <entityType> [flags]
                     .then(Commands.literal("locate")
+                        .then(scheduledLocateBranch(false))
+                        .then(scheduledLocateBranch(true))
                         .then(Commands.argument("entityType", IdentifierArgument.id())
                             .suggests(ENTITY_TYPE_SUGGESTIONS)
                             .executes(ctx -> executeEntityLocate(ctx, false, null, false, false))
@@ -824,6 +826,72 @@ public class LocateCommand {
             return 1;
         } catch (Exception e) {
             EntityDetective.LOGGER.error("EntityDetective: unexpected error in persistent entity list command", e);
+            source.sendFailure(Component.literal(ERR_INTERNAL));
+            return 0;
+        }
+    }
+
+    private static com.mojang.brigadier.builder.LiteralArgumentBuilder<CommandSourceStack> scheduledLocateBranch(boolean fluid) {
+        return Commands.literal(fluid ? "--ft" : "--bt")
+                .then(Commands.argument("tickType", IdentifierArgument.id())
+                        .suggests(SuggestionProviders.serverOnly((server, ctx, builder) -> {
+                            var ids = fluid ? BuiltInRegistries.FLUID.keySet() : BuiltInRegistries.BLOCK.keySet();
+                            String remaining = builder.getRemaining().toLowerCase(java.util.Locale.ROOT);
+                            ids.stream().map(Identifier::toString).filter(id -> id.contains(remaining))
+                                    .sorted().forEach(builder::suggest);
+                            return builder.buildFuture();
+                        }))
+                        .executes(ctx -> executeScheduledLocate(ctx, fluid, null, false, false))
+                        .then(Commands.literal("--detail")
+                                .executes(ctx -> executeScheduledLocate(ctx, fluid, null, false, true)))
+                        .then(Commands.literal("--world")
+                                .then(Commands.argument("dim", StringArgument.word()).suggests(DIM_SUGGESTIONS)
+                                        .executes(ctx -> executeScheduledLocate(ctx, fluid,
+                                                StringArgument.getString(ctx, "dim"), false, false))
+                                        .then(Commands.literal("--detail")
+                                                .executes(ctx -> executeScheduledLocate(ctx, fluid,
+                                                        StringArgument.getString(ctx, "dim"), false, true)))))
+                        .then(Commands.literal("--range")
+                                .then(Commands.argument("range", IntegerArgument.integer(
+                                                RangeFilter.MIN_RANGE_CHUNKS, RangeFilter.MAX_RANGE_CHUNKS))
+                                        .executes(ctx -> executeScheduledLocate(ctx, fluid, null, true, false))
+                                        .then(Commands.literal("--detail")
+                                                .executes(ctx -> executeScheduledLocate(ctx, fluid, null, true, true))))));
+    }
+
+    private static int executeScheduledLocate(CommandContext<CommandSourceStack> ctx, boolean fluid,
+                                               @Nullable String dimArg, boolean range, boolean detail) {
+        if (onCooldown(ctx)) return 0;
+        var source = ctx.getSource();
+        try {
+            var id = IdentifierArgument.getId(ctx, "tickType");
+            var block = fluid ? null : BuiltInRegistries.BLOCK.getOptional(id).orElse(null);
+            var fluidType = fluid ? BuiltInRegistries.FLUID.getOptional(id).orElse(null) : null;
+            if (block == null && fluidType == null) {
+                source.sendFailure(Component.literal("Unknown " + (fluid ? "fluid" : "block") + " type: " + id));
+                return 0;
+            }
+            if (range && RangeFilter.sourceIsNotPlayer(source)) return 0;
+            ServerLevel world = dimArg != null ? resolveWorld(source, dimArg) : range ? source.getLevel() : null;
+            if (dimArg != null && world == null) {
+                source.sendFailure(Component.literal(ERR_DIM + dimArg));
+                return 0;
+            }
+            ServerPlayer player = source.getEntity() instanceof ServerPlayer p ? p : null;
+            String label = (fluid ? "[FT] " : "[BT] ") + id;
+            boolean started = EntityProfiler.INSTANCE.startScheduledLocate(player == null ? null : player.getUUID(),
+                    player == null ? null : player.connection, block, fluidType, world == null ? null : world.dimension(),
+                    range ? source.getPosition() : null, range ? IntegerArgument.getInteger(ctx, "range") : 0,
+                    result -> ResultFormatter.sendScheduledLocateResults(source, result, label, detail),
+                    () -> source.sendFailure(Component.literal(ERR_INTERNAL)));
+            if (!started) {
+                source.sendFailure(Component.literal("A profile or observation is already running. Wait for it to complete."));
+                return 0;
+            }
+            source.sendSuccess(() -> Component.literal("Observing " + label + " for 100 server ticks..."), false);
+            return 1;
+        } catch (Exception e) {
+            EntityDetective.LOGGER.error("Entity Detective: failed to locate scheduled ticks", e);
             source.sendFailure(Component.literal(ERR_INTERNAL));
             return 0;
         }

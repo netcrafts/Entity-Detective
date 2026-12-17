@@ -5,6 +5,7 @@ import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.Identifier;
@@ -128,10 +129,20 @@ public final class ProfileNetworking {
         @Override public Type<Response> type() { return TYPE; }
     }
 
+    public record ExtendedResponse(Response response) implements CustomPacketPayload {
+        public static final Type<ExtendedResponse> TYPE = new Type<>(
+                Identifier.fromNamespaceAndPath("entitydetective", "profile_response_v2"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, ExtendedResponse> CODEC = StreamCodec.of(
+                (buf, response) -> Response.CODEC.encode(buf, response.response()),
+                buf -> new ExtendedResponse(Response.CODEC.decode(buf)));
+        @Override public Type<ExtendedResponse> type() { return TYPE; }
+    }
+
     public static void register() {
         PayloadTypeRegistry.serverboundPlay().register(Request.TYPE, Request.CODEC);
         PayloadTypeRegistry.serverboundPlay().register(PlayerRequest.TYPE, PlayerRequest.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(Response.TYPE, Response.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(ExtendedResponse.TYPE, ExtendedResponse.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(PlayerStarted.TYPE, PlayerStarted.CODEC);
         ServerPlayNetworking.registerGlobalReceiver(Request.TYPE, (request, context) -> {
             var player = context.player();
@@ -225,6 +236,12 @@ public final class ProfileNetworking {
                 snapshot -> sendResult(player, request.id(), snapshot),
                 () -> sendStatusIfConnected(player, request.id(), Status.ERROR));
         try {
+            if (started && options.scope() == MobQueryOptions.Scope.RANGE
+                    && ServerPlayNetworking.canSend(player, PlayerStarted.TYPE)) {
+                var chunk = player.chunkPosition();
+                ServerPlayNetworking.send(player, new PlayerStarted(request.id(), new EntityLocateNetworking.Origin(
+                        player.level().dimension().identifier().toString(), chunk.x(), chunk.z())));
+            }
             sendStatus(player, request.id(), started ? Status.STARTED : Status.BUSY);
         } catch (RuntimeException e) {
             if (started) EntityProfiler.INSTANCE.cancelDashboard(player.getUUID(), player.connection);
@@ -242,9 +259,27 @@ public final class ProfileNetworking {
                 nanos, count, rows);
     }
 
+    static Response legacyResponse(long id, EntityProfiler.DashboardSnapshot snapshot) {
+        var rows = snapshot.rows().stream().filter(row -> row.kind() != EntityProfiler.DashboardKind.SCHEDULED_BLOCK
+                && row.kind() != EntityProfiler.DashboardKind.SCHEDULED_FLUID).toList();
+        return response(id, new EntityProfiler.DashboardSnapshot(snapshot.ticks(), snapshot.debug(), rows));
+    }
+
     private static void sendResult(ServerPlayer player, long id, EntityProfiler.DashboardSnapshot snapshot) {
         var recipient = connectedPlayer(player);
-        if (recipient != null) ServerPlayNetworking.send(recipient, response(id, snapshot));
+        if (recipient != null) {
+            if (ServerPlayNetworking.canSend(recipient, ExtendedResponse.TYPE)) {
+                ServerPlayNetworking.send(recipient, new ExtendedResponse(response(id, snapshot)));
+            } else {
+                ServerPlayNetworking.send(recipient, legacyResponse(id, snapshot));
+                if (snapshot.rows().stream().anyMatch(row ->
+                        row.kind() == EntityProfiler.DashboardKind.SCHEDULED_BLOCK
+                                || row.kind() == EntityProfiler.DashboardKind.SCHEDULED_FLUID)) {
+                    recipient.sendSystemMessage(Component.literal(
+                            "Entity Detective: update the client mod to see scheduled block and fluid timings."));
+                }
+            }
+        }
     }
 
     private static void sendStatusIfConnected(ServerPlayer player, long id, Status status) {
@@ -259,6 +294,11 @@ public final class ProfileNetworking {
     }
 
     private static void sendStatus(ServerPlayer player, long id, Status status) {
-        ServerPlayNetworking.send(player, new Response(id, status, 0, false, false, 0, 0, List.of()));
+        var response = new Response(id, status, 0, false, false, 0, 0, List.of());
+        if (ServerPlayNetworking.canSend(player, ExtendedResponse.TYPE)) {
+            ServerPlayNetworking.send(player, new ExtendedResponse(response));
+        } else {
+            ServerPlayNetworking.send(player, response);
+        }
     }
 }

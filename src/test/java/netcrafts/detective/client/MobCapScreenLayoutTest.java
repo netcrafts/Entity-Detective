@@ -2,6 +2,9 @@ package netcrafts.detective.client;
 
 import com.thecsdev.commonmc.api.client.gui.TElement;
 import com.thecsdev.commonmc.api.client.gui.panel.TPanelElement;
+import com.thecsdev.commonmc.api.client.gui.screen.TScreen;
+import com.thecsdev.commonmc.api.client.gui.util.TInputContext;
+import com.thecsdev.commonmc.client.mixin.hooks.AccessorTElement;
 import netcrafts.detective.query.MobQueryOptions;
 import netcrafts.detective.query.ProfileOptions;
 import netcrafts.detective.network.ChunkLoaderNetworking;
@@ -14,6 +17,36 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MobCapScreenLayoutTest {
+    @Test
+    void profileLinkActivatesOnFirstPrimaryClickButNotWhenReleasedOutside() {
+        class TestLink extends MobCapScreen.ProfileLinkWidget implements AccessorTElement {
+            public void _tick() {}
+            public void _hoverGainedCallback() {}
+            public void _hoverLostCallback() {}
+            public void _focusGainedCallback() {}
+            public void _focusLostCallback() {}
+            public void _dragStartCallback() {}
+            public void _dragEndCallback() {}
+        }
+        var screen = new TScreen() {
+            @Override protected void initCallback() {}
+        };
+        var link = new TestLink();
+        screen.addRel(link);
+        screen.hoveredElementProperty().set(link, MobCapScreenLayoutTest.class);
+        var clicks = new java.util.concurrent.atomic.AtomicInteger();
+        link.eClicked.clearListeners();
+        link.eClicked.addListener(ignored -> clicks.incrementAndGet());
+        var main = TInputContext.InputDiscoveryPhase.MAIN;
+        assertTrue(link.inputCallback(main, TInputContext.ofMousePress(0, 0, 0, 0)));
+        assertTrue(link.inputCallback(main, TInputContext.ofMouseRelease(0, 0, 0, 0)));
+        assertEquals(1, clicks.get());
+        assertTrue(link.inputCallback(main, TInputContext.ofMousePress(0, 0, 0, 0)));
+        screen.hoveredElementProperty().set(null, MobCapScreenLayoutTest.class);
+        assertTrue(link.inputCallback(main, TInputContext.ofMouseRelease(0, 0, 0, 0)));
+        assertEquals(1, clicks.get());
+    }
+
     @Test
     void chunkLinksRequireMatchingFullDimensionIdentifier() {
         assertTrue(MobCapScreen.sameChunkDimension("minecraft:overworld", "minecraft:overworld"));

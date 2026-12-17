@@ -17,6 +17,7 @@ import net.minecraft.world.phys.Vec3;
 import netcrafts.detective.EntityDetective;
 import netcrafts.detective.commands.LocateCommand;
 import netcrafts.detective.query.EntityLocateOptions;
+import netcrafts.detective.query.EntityProfiler;
 import netcrafts.detective.query.EntityQuery;
 import netcrafts.detective.query.MobQueryOptions;
 
@@ -104,17 +105,153 @@ public final class EntityLocateNetworking {
         @Override public Type<Response> type() { return TYPE; }
     }
 
+    public record ScheduledRequest(long id, EntityLocateOptions options, boolean fluid, @Nullable Origin origin)
+            implements CustomPacketPayload {
+        public static final Type<ScheduledRequest> TYPE = new Type<>(
+                Identifier.fromNamespaceAndPath("entitydetective", "scheduled_locate_request_v1"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, ScheduledRequest> CODEC = StreamCodec.of(
+                (buf, request) -> {
+                    Request.CODEC.encode(buf, new Request(request.id(), request.options()));
+                    buf.writeBoolean(request.fluid());
+                    buf.writeBoolean(request.origin() != null);
+                    if (request.origin() != null) Origin.write(buf, request.origin());
+                },
+                buf -> {
+                    var request = Request.CODEC.decode(buf);
+                    boolean fluid = buf.readBoolean();
+                    return new ScheduledRequest(request.id(), request.options(), fluid,
+                            buf.readBoolean() ? Origin.read(buf) : null);
+                });
+        @Override public Type<ScheduledRequest> type() { return TYPE; }
+    }
+
+    public enum ScheduledStatus { STARTED, OK, BUSY, DENIED, COOLDOWN, INVALID, WORLD_UNAVAILABLE, ERROR }
+
+    public record ScheduledResponse(long id, ScheduledStatus status, @Nullable MobQueryNetworking.Response result)
+            implements CustomPacketPayload {
+        public static final Type<ScheduledResponse> TYPE = new Type<>(
+                Identifier.fromNamespaceAndPath("entitydetective", "scheduled_locate_response_v1"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, ScheduledResponse> CODEC = StreamCodec.of(
+                (buf, response) -> {
+                    buf.writeLong(response.id());
+                    buf.writeVarInt(response.status().ordinal());
+                    if (response.status() == ScheduledStatus.OK)
+                        MobQueryNetworking.Response.CODEC.encode(buf, java.util.Objects.requireNonNull(response.result()));
+                },
+                buf -> {
+                    long id = buf.readLong();
+                    int status = buf.readVarInt();
+                    if (status < 0 || status >= ScheduledStatus.values().length)
+                        throw new DecoderException("Invalid scheduled locate status");
+                    var value = ScheduledStatus.values()[status];
+                    return new ScheduledResponse(id, value,
+                            value == ScheduledStatus.OK ? MobQueryNetworking.Response.CODEC.decode(buf) : null);
+                });
+        @Override public Type<ScheduledResponse> type() { return TYPE; }
+    }
+
     public static void register() {
         PayloadTypeRegistry.serverboundPlay().register(Request.TYPE, Request.CODEC);
         PayloadTypeRegistry.serverboundPlay().register(BlockRequest.TYPE, BlockRequest.CODEC);
         PayloadTypeRegistry.serverboundPlay().register(OriginRequest.TYPE, OriginRequest.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(Response.TYPE, Response.CODEC);
+        PayloadTypeRegistry.serverboundPlay().register(ScheduledRequest.TYPE, ScheduledRequest.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(ScheduledResponse.TYPE, ScheduledResponse.CODEC);
         ServerPlayNetworking.registerGlobalReceiver(Request.TYPE,
                 (request, context) -> handle(context.player(), request, false, null));
         ServerPlayNetworking.registerGlobalReceiver(BlockRequest.TYPE,
                 (request, context) -> handle(context.player(), new Request(request.id(), request.options()), true, null));
         ServerPlayNetworking.registerGlobalReceiver(OriginRequest.TYPE, (request, context) ->
                 handle(context.player(), new Request(request.id(), request.options()), request.blockOnly(), request.origin()));
+        ServerPlayNetworking.registerGlobalReceiver(ScheduledRequest.TYPE,
+                (request, context) -> handleScheduled(context.player(), request));
+    }
+
+    private static void handleScheduled(ServerPlayer player, ScheduledRequest request) {
+        if (!ServerPlayNetworking.canSend(player, ScheduledResponse.TYPE)) return;
+        var source = player.createCommandSourceStack();
+        if (!LocateCommand.COMMAND_PERMISSION.test(source)) {
+            sendScheduledStatus(player, request.id(), ScheduledStatus.DENIED);
+        } else if (request.options().validationError() != null || request.options().lazy()
+                || (request.origin() != null && (!request.origin().valid()
+                || request.options().scope() != MobQueryOptions.Scope.RANGE))) {
+            sendScheduledStatus(player, request.id(), ScheduledStatus.INVALID);
+        } else if (!LocateCommand.tryAcquireCooldown(source)) {
+            sendScheduledStatus(player, request.id(), ScheduledStatus.COOLDOWN);
+        } else {
+            try {
+                startScheduled(player, request);
+            } catch (Exception e) {
+                EntityDetective.LOGGER.error("Entity Detective: failed to start scheduled tick locate", e);
+                sendScheduledStatus(player, request.id(), ScheduledStatus.ERROR);
+            }
+        }
+    }
+
+    private static void startScheduled(ServerPlayer player, ScheduledRequest request) {
+        var options = request.options();
+        var id = Identifier.parse(options.type());
+        var block = request.fluid() ? null : BuiltInRegistries.BLOCK.getOptional(id).orElse(null);
+        var fluid = request.fluid() ? BuiltInRegistries.FLUID.getOptional(id).orElse(null) : null;
+        if (block == null && fluid == null) {
+            sendScheduledStatus(player, request.id(), ScheduledStatus.INVALID);
+            return;
+        }
+        var server = player.level().getServer();
+        ServerLevel world = switch (options.scope()) {
+            case ALL -> null;
+            case OVERWORLD -> server.getLevel(Level.OVERWORLD);
+            case NETHER -> server.getLevel(Level.NETHER);
+            case END -> server.getLevel(Level.END);
+            case RANGE -> request.origin() == null ? player.level() : server.getLevel(ResourceKey.create(
+                    Registries.DIMENSION, Identifier.parse(request.origin().dimension())));
+        };
+        if (world == null && options.scope() != MobQueryOptions.Scope.ALL) {
+            sendScheduledStatus(player, request.id(), ScheduledStatus.WORLD_UNAVAILABLE);
+            return;
+        }
+        Vec3 centre = options.scope() == MobQueryOptions.Scope.RANGE
+                ? request.origin() == null ? player.position() : request.origin().centre() : null;
+        boolean started = EntityProfiler.INSTANCE.startScheduledLocate(player.getUUID(), player.connection, block, fluid,
+                world == null ? null : world.dimension(), centre, options.range(), result -> {
+                    var recipient = connectedPlayer(player);
+                    if (recipient != null) ServerPlayNetworking.send(recipient,
+                            new ScheduledResponse(request.id(), ScheduledStatus.OK,
+                                    scheduledResponse(request.id(), options.type(), options.detail(), result)));
+                }, () -> {
+                    var recipient = connectedPlayer(player);
+                    if (recipient != null) sendScheduledStatus(recipient, request.id(), ScheduledStatus.ERROR);
+                });
+        try {
+            sendScheduledStatus(player, request.id(), started ? ScheduledStatus.STARTED : ScheduledStatus.BUSY);
+        } catch (RuntimeException e) {
+            if (started) EntityProfiler.INSTANCE.cancelDashboard(player.getUUID(), player.connection);
+            throw e;
+        }
+    }
+
+    static MobQueryNetworking.Response scheduledResponse(long id, String type, boolean detail,
+                                                           EntityProfiler.ScheduledLocateResult result) {
+        List<MobQueryNetworking.Row> rows = new ArrayList<>();
+        boolean truncated = result.truncated();
+        for (var entry : result.byDimension().entrySet()) {
+            if (!addBlockRows(rows, MobQueryNetworking.bounded(entry.getKey().identifier().toString()),
+                    type, entry.getValue(), detail)) {
+                truncated = true;
+                break;
+            }
+        }
+        return new MobQueryNetworking.Response(id, MobQueryNetworking.Status.OK, truncated, rows);
+    }
+
+    private static @Nullable ServerPlayer connectedPlayer(ServerPlayer player) {
+        var current = player.level().getServer().getPlayerList().getPlayer(player.getUUID());
+        return current != null && current.connection == player.connection
+                && ServerPlayNetworking.canSend(current, ScheduledResponse.TYPE) ? current : null;
+    }
+
+    private static void sendScheduledStatus(ServerPlayer player, long id, ScheduledStatus status) {
+        ServerPlayNetworking.send(player, new ScheduledResponse(id, status, null));
     }
 
     private static void handle(ServerPlayer player, Request request, boolean blockOnly, @Nullable Origin origin) {

@@ -15,6 +15,8 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.phys.Vec3;
 
 import netcrafts.detective.EntityDetective;
@@ -24,6 +26,7 @@ import netcrafts.detective.query.RangeFilter;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -64,8 +67,33 @@ public class EntityProfiler {
     private @Nullable Consumer<DashboardSnapshot> dashboardCompletion;
     private @Nullable Consumer<List<HotspotResult>> dashboardHotspotCompletion;
     private @Nullable Runnable dashboardFailure;
+    private @Nullable Consumer<ScheduledLocateResult> scheduledLocateCompletion;
+    private @Nullable Block scheduledLocateBlock;
+    private @Nullable Fluid scheduledLocateFluid;
+    private final java.util.Set<ScheduledPosition> scheduledPositions = new LinkedHashSet<>();
+    private boolean scheduledPositionsTruncated;
+    public static final int SCHEDULED_LOCATE_TICKS = 100;
+    public static final int MAX_SCHEDULED_POSITIONS = 4096;
 
-    public enum DashboardKind { ENTITY, BLOCK_ENTITY, DIMENSION, DEBUG }
+    public record ScheduledPosition(ResourceKey<Level> dimension, BlockPos pos) {}
+    public record ScheduledLocateResult(List<ScheduledPosition> positions, boolean truncated) {
+        public ScheduledLocateResult { positions = List.copyOf(positions); }
+        public Map<ResourceKey<Level>, List<EntityQuery.BELocateResult>> byDimension() {
+            Map<ResourceKey<Level>, Map<ChunkPos, List<BlockPos>>> grouped = new LinkedHashMap<>();
+            for (var position : positions) {
+                grouped.computeIfAbsent(position.dimension(), ignored -> new LinkedHashMap<>())
+                        .computeIfAbsent(ChunkPos.containing(position.pos()), ignored -> new java.util.ArrayList<>())
+                        .add(position.pos());
+            }
+            Map<ResourceKey<Level>, List<EntityQuery.BELocateResult>> result = new LinkedHashMap<>();
+            grouped.forEach((dimension, chunks) -> result.put(dimension, chunks.entrySet().stream()
+                    .map(entry -> new EntityQuery.BELocateResult(entry.getKey(), List.copyOf(entry.getValue())))
+                    .toList()));
+            return result;
+        }
+    }
+
+    public enum DashboardKind { ENTITY, BLOCK_ENTITY, DIMENSION, DEBUG, SCHEDULED_BLOCK, SCHEDULED_FLUID }
     public record DashboardRow(DashboardKind kind, String label, long nanos, long count) {}
     public record DashboardSnapshot(int ticks, boolean debug, List<DashboardRow> rows) {
         public DashboardSnapshot { rows = List.copyOf(rows); }
@@ -98,6 +126,8 @@ public class EntityProfiler {
 
     /** Per-block-entity-type: [0] = total nanos, [1] = total BE-ticks. Used in allTypesMode only. */
     private final Map<BlockEntityType<?>, long[]> perBEType = new LinkedHashMap<>();
+    private final Map<Block, long[]> perBlockType = new LinkedHashMap<>();
+    private final Map<Fluid, long[]> perFluidType = new LinkedHashMap<>();
 
     // -------------------------------------------------------------------------
     // Single-BE-type mode fields
@@ -207,6 +237,65 @@ public class EntityProfiler {
         resetState();
     }
 
+    public void cancelScheduledLocate() {
+        if (scheduledLocateCompletion == null) return;
+        active = false;
+        dashboardOwner = null;
+        dashboardConnection = null;
+        dashboardFailure = null;
+        resetState();
+    }
+
+    public boolean startScheduledLocate(@Nullable UUID owner, @Nullable Object connection,
+                                        @Nullable Block block, @Nullable Fluid fluid,
+                                        @Nullable ResourceKey<Level> dimension, @Nullable Vec3 centre, int range,
+                                        Consumer<ScheduledLocateResult> completion, Runnable failure) {
+        if (active) return false;
+        if ((block == null) == (fluid == null)) throw new IllegalArgumentException("Expected one scheduled tick type");
+        resetState();
+        scheduledLocateBlock = block;
+        scheduledLocateFluid = fluid;
+        scheduledLocateCompletion = completion;
+        dashboardOwner = owner;
+        dashboardConnection = connection;
+        dashboardFailure = failure;
+        targetDim = dimension;
+        chunkRange = dimension == null || centre == null ? -1 : range;
+        if (centre != null) {
+            playerChunkX = (int) Math.floor(centre.x) >> 4;
+            playerChunkZ = (int) Math.floor(centre.z) >> 4;
+        }
+        ticksRequested = SCHEDULED_LOCATE_TICKS;
+        ticksRemaining = ticksRequested;
+        active = true;
+        return true;
+    }
+
+    public void observeScheduledBlock(Block block, ServerLevel world, BlockPos pos) {
+        observeScheduledBlock(block, world.dimension(), pos);
+    }
+
+    void observeScheduledBlock(Block block, ResourceKey<Level> dimension, BlockPos pos) {
+        if (active && block == scheduledLocateBlock) recordScheduledPosition(dimension, pos);
+    }
+
+    public void observeScheduledFluid(Fluid fluid, ServerLevel world, BlockPos pos) {
+        observeScheduledFluid(fluid, world.dimension(), pos);
+    }
+
+    void observeScheduledFluid(Fluid fluid, ResourceKey<Level> dimension, BlockPos pos) {
+        if (active && fluid == scheduledLocateFluid) recordScheduledPosition(dimension, pos);
+    }
+
+    private void recordScheduledPosition(ResourceKey<Level> dimension, BlockPos pos) {
+        if (targetDim != null && (!targetDim.equals(dimension)
+                || (chunkRange >= 0 && !containsChunk(dimension, pos.getX() >> 4, pos.getZ() >> 4)))) return;
+        var position = new ScheduledPosition(dimension, pos.immutable());
+        if (scheduledPositions.contains(position)) return;
+        if (scheduledPositions.size() >= MAX_SCHEDULED_POSITIONS) scheduledPositionsTruncated = true;
+        else scheduledPositions.add(position);
+    }
+
     // -------------------------------------------------------------------------
     // Query methods (called from EntityTickMixin — hot path, must stay cheap)
     // -------------------------------------------------------------------------
@@ -270,7 +359,31 @@ public class EntityProfiler {
             if (chunkRange < 0) return world.dimension().equals(targetDim); // whole-dimension mode
             return isInBERange(be, world);
         }
+
         return false;
+    }
+
+    public boolean shouldTimeScheduledTick(ServerLevel world, BlockPos pos) {
+        return shouldTimeScheduledTick(world.dimension(), pos);
+    }
+
+    boolean shouldTimeScheduledTick(ResourceKey<Level> dimension, BlockPos pos) {
+        if (!active || !allTypesMode || hotspotMode) return false;
+        if (targetDim == null) return true;
+        if (!dimension.equals(targetDim)) return false;
+        return chunkRange < 0 || containsChunk(dimension, pos.getX() >> 4, pos.getZ() >> 4);
+    }
+
+    public void recordScheduledBlock(Block block, long nanos) {
+        long[] data = perBlockType.computeIfAbsent(block, key -> new long[2]);
+        data[0] += nanos;
+        data[1]++;
+    }
+
+    public void recordScheduledFluid(Fluid fluid, long nanos) {
+        long[] data = perFluidType.computeIfAbsent(fluid, key -> new long[2]);
+        data[0] += nanos;
+        data[1]++;
     }
 
     /** Returns true if the block entity's chunk is within the active chunk-square range and dimension. */
@@ -801,6 +914,11 @@ public class EntityProfiler {
     // -------------------------------------------------------------------------
 
     private void resetState() {
+        scheduledLocateCompletion = null;
+        scheduledLocateBlock = null;
+        scheduledLocateFluid = null;
+        scheduledPositions.clear();
+        scheduledPositionsTruncated = false;
         allTypesMode = false;
         hotspotMode = false;
         hotspotThreshold = 2.0;
@@ -816,6 +934,8 @@ public class EntityProfiler {
         perDim.clear();
         perType.clear();
         perBEType.clear();
+        perBlockType.clear();
+        perFluidType.clear();
         perBEDim.clear();
         debugTickCounts.clear();
         hotspotData.clear();
@@ -851,6 +971,28 @@ public class EntityProfiler {
 
     private void completeSession() {
         active = false;
+        if (scheduledLocateCompletion != null) {
+            var completion = scheduledLocateCompletion;
+            var failure = dashboardFailure;
+            dashboardOwner = null;
+            dashboardConnection = null;
+            dashboardFailure = null;
+            try {
+                completion.accept(new ScheduledLocateResult(List.copyOf(scheduledPositions), scheduledPositionsTruncated));
+            } catch (Exception e) {
+                EntityDetective.LOGGER.error("Entity Detective: failed to finalize scheduled tick locate", e);
+                if (failure != null) {
+                    try {
+                        failure.run();
+                    } catch (RuntimeException notificationError) {
+                        EntityDetective.LOGGER.error("Entity Detective: failed to report scheduled locate failure", notificationError);
+                    }
+                }
+            } finally {
+                resetState();
+            }
+            return;
+        }
         if (dashboardHotspotCompletion != null) {
             var completion = dashboardHotspotCompletion;
             var failure = dashboardFailure;
@@ -937,15 +1079,16 @@ public class EntityProfiler {
             } else if (allTypesMode) {
                 String scopeLabel;
                 if (targetDim == null) {
-                    scopeLabel = "all loaded entities, all dimensions";
+                    scopeLabel = "all measured ticks, all dimensions";
                 } else if (chunkRange < 0) {
-                    scopeLabel = "all entities in " + ResultFormatter.dimensionName(targetDim);
+                    scopeLabel = "all measured ticks in " + ResultFormatter.dimensionName(targetDim);
                 } else {
                     int side = 2 * chunkRange + 1;
                     scopeLabel = (chunkRange == 0 ? "1-chunk area" : chunkRange + "-chunk range (" + side + "x" + side + ")") + " in "
                             + ResultFormatter.dimensionName(targetDim);
                 }
-                ResultFormatter.sendBaseProfileResults(src, ticksRequested, scopeLabel, perType, perBEType);
+                ResultFormatter.sendBaseProfileResults(src, ticksRequested, scopeLabel, perType, perBEType,
+                        perBlockType, perFluidType);
             } else if (targetBEType != null) {
                 ResultFormatter.sendBEProfileResults(src, targetBEType, ticksRequested, chunkRange, perBEDim);
             } else {
@@ -974,6 +1117,16 @@ public class EntityProfiler {
             perBEType.forEach((type, data) -> {
                 Identifier id = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(type);
                 rows.add(new DashboardRow(DashboardKind.BLOCK_ENTITY,
+                        id != null ? id.toString() : type.toString(), data[0], data[1]));
+            });
+            perBlockType.forEach((type, data) -> {
+                Identifier id = BuiltInRegistries.BLOCK.getKey(type);
+                rows.add(new DashboardRow(DashboardKind.SCHEDULED_BLOCK,
+                        id != null ? id.toString() : type.toString(), data[0], data[1]));
+            });
+            perFluidType.forEach((type, data) -> {
+                Identifier id = BuiltInRegistries.FLUID.getKey(type);
+                rows.add(new DashboardRow(DashboardKind.SCHEDULED_FLUID,
                         id != null ? id.toString() : type.toString(), data[0], data[1]));
             });
             rows.sort((a, b) -> Long.compare(b.nanos(), a.nanos()));

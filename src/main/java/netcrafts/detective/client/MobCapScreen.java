@@ -36,6 +36,7 @@ import netcrafts.detective.query.EntitySummaryOptions;
 import netcrafts.detective.query.EntityLocateOptions;
 import netcrafts.detective.query.MobQueryOptions;
 import netcrafts.detective.query.ProfileOptions;
+import netcrafts.detective.query.ProfileRate;
 import netcrafts.detective.query.ItemQueryOptions;
 import org.jetbrains.annotations.Nullable;
 
@@ -89,9 +90,10 @@ public final class MobCapScreen extends TScreenPlus {
     private @Nullable TButtonWidget hotspotFallback;
     private String locateType = "";
     private boolean locateBlockOnly;
+    private @Nullable EntityProfiler.DashboardKind locateTickKind;
     private @Nullable EntityLocateNetworking.Origin locateOrigin;
     private @Nullable Component locateTypesMessage;
-    private @Nullable TDropdownWidget<Choice<AvailableTypeNetworking.Entry>> locateTypeDropdown;
+    private @Nullable TDropdownWidget<Choice<LocateType>> locateTypeDropdown;
     private @Nullable TLabelElement locateTypesLabel;
     private @Nullable ViewState locateView;
     private MobQueryOptions.Scope profileScope = MobQueryOptions.Scope.ALL;
@@ -144,6 +146,35 @@ public final class MobCapScreen extends TScreenPlus {
         @Override public Component getDisplayName() { return label; }
     }
 
+    static class ProfileLinkWidget extends TClickableWidget {
+        private boolean primaryPressed;
+
+        @Override
+        public boolean inputCallback(TInputContext.InputDiscoveryPhase phase, TInputContext input) {
+            if (phase == TInputContext.InputDiscoveryPhase.MAIN && isFocusable()
+                    && input.getMouseButton() != null && input.getMouseButton() == 0) {
+                if (input.getInputType() == TInputContext.InputType.MOUSE_PRESS) {
+                    primaryPressed = true;
+                    return true;
+                }
+                if (input.getInputType() == TInputContext.InputType.MOUSE_RELEASE && primaryPressed) {
+                    primaryPressed = false;
+                    if (isHovered()) click();
+                    return true;
+                }
+            }
+            return super.inputCallback(phase, input);
+        }
+
+        @Override
+        protected void focusLostCallback() {
+            primaryPressed = false;
+            super.focusLostCallback();
+        }
+    }
+
+    private record LocateType(String id, boolean blockEntity, @Nullable EntityProfiler.DashboardKind tickKind) {}
+
     private record TypeFilters(boolean items, MobQueryOptions.Scope scope, int range, boolean lazy,
                                @Nullable EntityLocateNetworking.Origin origin) {}
 
@@ -164,6 +195,9 @@ public final class MobCapScreen extends TScreenPlus {
         ClientPlayNetworking.registerGlobalReceiver(EntityLocateNetworking.Response.TYPE, (response, context) -> {
             if (isWaiting(response.result().id())) active.showMobs(response.result());
         });
+        ClientPlayNetworking.registerGlobalReceiver(EntityLocateNetworking.ScheduledResponse.TYPE, (response, context) -> {
+            if (isWaiting(response.id())) active.handleScheduledLocate(response);
+        });
         ClientPlayNetworking.registerGlobalReceiver(ItemNetworking.Response.TYPE, (response, context) -> {
             if (isWaiting(response.id()) && active.itemTab) active.showItems(response);
         });
@@ -179,9 +213,15 @@ public final class MobCapScreen extends TScreenPlus {
                 active.handleProfileResponse(response);
             }
         });
+        ClientPlayNetworking.registerGlobalReceiver(ProfileNetworking.ExtendedResponse.TYPE, (response, context) -> {
+            var result = response.response();
+            if (active != null && active.profilePending && active.profileRequestId == result.id()) {
+                active.handleProfileResponse(result);
+            }
+        });
         ClientPlayNetworking.registerGlobalReceiver(ProfileNetworking.PlayerStarted.TYPE, (response, context) -> {
             if (active != null && active.profilePending && active.profileRequestId == response.id()
-                    && !active.startedProfilePlayer.isEmpty()) {
+                    && active.startedProfile != null && active.startedProfile.scope() == MobQueryOptions.Scope.RANGE) {
                 if (!response.origin().valid()) {
                     active.handleProfileResponse(new ProfileNetworking.Response(response.id(),
                             ProfileNetworking.Status.ERROR, 0, false, false, 0, 0, List.of()));
@@ -214,13 +254,14 @@ public final class MobCapScreen extends TScreenPlus {
     protected void initCallback() {
         page = new TPanelElement();
         add(page);
-        page.setBounds(new UDim2(0, 0, 0, 0), new UDim2(1, -10, 1, chunkTab ? -10 : 0));
+        boolean horizontal = chunkTab || (entityTab && profileMode);
+        page.setBounds(new UDim2(0, 0, 0, 0), new UDim2(1, -10, 1, horizontal ? -10 : 0));
         anchorScrollOrigin(page);
         scrollbar = new TScrollBarWidget.Flat(page, TScrollBarWidget.ScrollDirection.VERTICAL);
         scrollbar.setBounds(page.getBounds().endX, 0, 10, page.getBounds().height);
         add(scrollbar);
         horizontalScrollbar = null;
-        if (chunkTab) {
+        if (horizontal) {
             horizontalScrollbar = new TScrollBarWidget.Flat(page, TScrollBarWidget.ScrollDirection.HORIZONTAL);
             horizontalScrollbar.setBounds(0, page.getBounds().endY, page.getBounds().width, 10);
             add(horizontalScrollbar);
@@ -628,16 +669,18 @@ public final class MobCapScreen extends TScreenPlus {
         addScopeDropdown(20, width);
         addLabel(20, 73, "entity-detective.locate.type", width);
         addLabel(30 + width, 73, "entity-detective.profile.range_label", 60);
-        var selected = new Choice<>(new AvailableTypeNetworking.Entry(locateType, locateBlockOnly),
+        var selectedType = new LocateType(locateType, locateBlockOnly, locateTickKind);
+        var selected = new Choice<>(selectedType,
                 locateType.isEmpty() ? Component.translatable("entity-detective.locate.select_type")
-                        : availableTypeLabel(new AvailableTypeNetworking.Entry(locateType, locateBlockOnly)));
+                        : locateTypeLabel(selectedType));
         locateTypeDropdown = new TDropdownWidget<>(selected);
         locateTypeDropdown.setBounds(20, 86, width, 20);
         locateTypeDropdown.selectedEntryProperty().addChangeListener((property, previous, value) -> {
             if (value != null && (!value.value().id().equals(locateType)
-                    || value.value().blockEntity() != locateBlockOnly)) {
+                    || value.value().blockEntity() != locateBlockOnly || value.value().tickKind() != locateTickKind)) {
                 locateType = value.value().id();
                 locateBlockOnly = value.value().blockEntity();
+                locateTickKind = value.value().tickKind();
                 setAvailableTypesMessage(null);
                 changed();
             }
@@ -688,7 +731,8 @@ public final class MobCapScreen extends TScreenPlus {
     private void updateLocateHint() {
         if (!entityTab || !locateMode || locateTypesLabel == null) return;
         Component hint = locateTypesMessage != null ? locateTypesMessage
-                : Component.translatable("entity-detective.locate.lazy_hint");
+                : Component.translatable(locateTickKind == null ? "entity-detective.locate.lazy_hint"
+                        : "entity-detective.locate.scheduled_hint");
         if (locateOrigin != null) hint = Component.translatable("entity-detective.locate.captured_origin",
                 locateOrigin.dimension(), locateOrigin.chunkX(), locateOrigin.chunkZ()).append(" ").append(hint);
         locateTypesLabel.setText(hint);
@@ -698,12 +742,24 @@ public final class MobCapScreen extends TScreenPlus {
         if (!entityTab || !locateMode || locateTypeDropdown == null) return;
         var entries = locateTypeDropdown.getEntries();
         entries.clear();
-        for (var entry : availableTypes) entries.add(new Choice<>(entry, availableTypeLabel(entry)));
+        for (var entry : availableTypes) {
+            var type = new LocateType(entry.id(), entry.blockEntity(), null);
+            entries.add(new Choice<>(type, locateTypeLabel(type)));
+        }
+        if (profileResult != null) for (var row : profileResult.rows()) {
+            if (row.kind() == EntityProfiler.DashboardKind.SCHEDULED_BLOCK
+                    || row.kind() == EntityProfiler.DashboardKind.SCHEDULED_FLUID) {
+                var type = new LocateType(row.label(), false, row.kind());
+                entries.add(new Choice<>(type, locateTypeLabel(type)));
+            }
+        }
     }
 
-    private static Component availableTypeLabel(AvailableTypeNetworking.Entry entry) {
-        return entry.blockEntity() ? Component.translatable("entity-detective.locate.block_type", entry.id())
-                : Component.literal(entry.id());
+    private static Component locateTypeLabel(LocateType type) {
+        if (type.tickKind() != null) return Component.literal(type.id() + (type.tickKind()
+                == EntityProfiler.DashboardKind.SCHEDULED_BLOCK ? " [BT]" : " [FT]"));
+        return type.blockEntity() ? Component.translatable("entity-detective.locate.block_type", type.id())
+                : Component.literal(type.id());
     }
 
     private boolean inLocateView() {
@@ -771,7 +827,10 @@ public final class MobCapScreen extends TScreenPlus {
                 availableTypes = availableTypePages.result();
                 availableTypePages.clear();
                 typesPending = false;
-                setAvailableTypesMessage(availableTypes.isEmpty()
+                boolean hasScheduledTypes = !itemTab && profileResult != null && profileResult.rows().stream()
+                        .anyMatch(row -> row.kind() == EntityProfiler.DashboardKind.SCHEDULED_BLOCK
+                                || row.kind() == EntityProfiler.DashboardKind.SCHEDULED_FLUID);
+                setAvailableTypesMessage(availableTypes.isEmpty() && !hasScheduledTypes
                         ? Component.translatable("entity-detective.locate.no_loaded_types")
                         : selectedTypeMissing() ? Component.translatable("entity-detective.locate.selection_missing") : null);
                 updateAvailableDropdown();
@@ -795,7 +854,7 @@ public final class MobCapScreen extends TScreenPlus {
     private boolean selectedTypeMissing() {
         if (itemTab) return !itemLocateType.isEmpty()
                 && !availableTypes.contains(new AvailableTypeNetworking.Entry(itemLocateType, false));
-        return !locateType.isEmpty()
+        return locateTickKind == null && !locateType.isEmpty()
                 && !availableTypes.contains(new AvailableTypeNetworking.Entry(locateType, locateBlockOnly));
     }
 
@@ -1045,14 +1104,13 @@ public final class MobCapScreen extends TScreenPlus {
                                 startedProfilePlayer, result.ticks()), y);
             }
             if (!result.debug() && result.totalCount() > 0) {
+                boolean scheduled = result.rows().stream().anyMatch(row ->
+                        row.kind() == EntityProfiler.DashboardKind.SCHEDULED_BLOCK
+                                || row.kind() == EntityProfiler.DashboardKind.SCHEDULED_FLUID);
                 y = addProfileLine(Component.translatable("entity-detective.profile.total",
                         String.format(Locale.ROOT, "%.3f", result.totalNanos() / (result.ticks() * 1_000_000.0)),
-                        ProfileTable.roundedCount(result.totalCount(), result.ticks())), y);
-            }
-            if (!result.debug() && result.rows().stream()
-                    .anyMatch(row -> row.kind() == EntityProfiler.DashboardKind.BLOCK_ENTITY)) {
-                y = addProfileLine(Component.translatable("entity-detective.profile.block_entity_legend")
-                        .withStyle(ChatFormatting.AQUA), y);
+                        scheduled || result.truncated() ? ProfileRate.format(result.totalCount(), result.ticks())
+                                : Long.toString(ProfileTable.roundedCount(result.totalCount(), result.ticks()))), y);
             }
             if (result.debug()) {
                 for (var row : result.rows()) {
@@ -1069,9 +1127,13 @@ public final class MobCapScreen extends TScreenPlus {
     }
 
     private int addProfileTable(ProfileNetworking.Response result, int y) {
-        int width = Math.max(100, results.getBounds().width - 16);
-        int[] widths = {50, 64, Math.max(50, width - 162), 48};
-        String[] headers = {"mspt", "average", "name", "count"};
+        int width = Math.max(248, results.getBounds().width - 16);
+        var resultBounds = results.getBounds();
+        if (resultBounds.width < width + 16) {
+            results.setBounds(resultBounds.x, resultBounds.y, width + 16, resultBounds.height);
+        }
+        int[] widths = {42, 48, Math.max(50, width - 198), 64, 44};
+        String[] headers = {"mspt", "average", "name", "category", "count"};
         int x = 8;
         var columns = ProfileTable.Column.values();
         for (int i = 0; i < columns.length; i++) {
@@ -1093,7 +1155,7 @@ public final class MobCapScreen extends TScreenPlus {
                 if (profileSortColumn == column) profileSortAscending = !profileSortAscending;
                 else {
                     profileSortColumn = column;
-                    profileSortAscending = column == ProfileTable.Column.NAME;
+                    profileSortAscending = column == ProfileTable.Column.NAME || column == ProfileTable.Column.CATEGORY;
                 }
                 renderProfile();
             });
@@ -1104,16 +1166,30 @@ public final class MobCapScreen extends TScreenPlus {
         String type = startedProfile != null ? startedProfile.type() : null;
         for (var row : ProfileTable.sorted(result.rows(), profileSortColumn, profileSortAscending, type)) {
             var name = Component.literal(ProfileTable.name(row, type));
-            if (row.kind() == EntityProfiler.DashboardKind.BLOCK_ENTITY) name.withStyle(ChatFormatting.AQUA);
+            var color = switch (row.kind()) {
+                case BLOCK_ENTITY -> ChatFormatting.AQUA;
+                case SCHEDULED_BLOCK -> ChatFormatting.GOLD;
+                case SCHEDULED_FLUID -> ChatFormatting.GREEN;
+                default -> ChatFormatting.LIGHT_PURPLE;
+            };
+            name.withStyle(color);
             boolean canLocate = startedProfile != null && startedProfile.type().equals("all")
                     && (row.kind() == EntityProfiler.DashboardKind.ENTITY
-                    || row.kind() == EntityProfiler.DashboardKind.BLOCK_ENTITY);
+                    || row.kind() == EntityProfiler.DashboardKind.BLOCK_ENTITY
+                    || row.kind() == EntityProfiler.DashboardKind.SCHEDULED_BLOCK
+                    || row.kind() == EntityProfiler.DashboardKind.SCHEDULED_FLUID);
             if (canLocate) name.withStyle(ChatFormatting.UNDERLINE);
             Component[] values = {
                     Component.literal(String.format(Locale.ROOT, "%.3f", row.nanos() / (result.ticks() * 1_000_000.0))),
                     Component.literal(String.format(Locale.ROOT, "%.3f", ProfileTable.averageNanos(row) / 1_000_000.0)),
                     name,
-                    Component.literal(Long.toString(ProfileTable.roundedCount(row.count(), result.ticks())))
+                    Component.translatable("entity-detective.profile.category." + switch (row.kind()) {
+                        case BLOCK_ENTITY -> "block_entity";
+                        case SCHEDULED_BLOCK -> "scheduled_block";
+                        case SCHEDULED_FLUID -> "scheduled_fluid";
+                        default -> "entity";
+                    }).withStyle(color),
+                    Component.literal(ProfileTable.count(row, result.ticks()))
             };
             var labels = new ArrayList<TLabelElement>();
             int height = 9;
@@ -1132,7 +1208,7 @@ public final class MobCapScreen extends TScreenPlus {
                 var bounds = label.getBounds();
                 label.setBounds(bounds.x, y, bounds.width, height);
                 if (i == 2 && canLocate) {
-                    var link = new TClickableWidget();
+                    var link = new ProfileLinkWidget();
                     link.setBounds(bounds.x, y, bounds.width, height);
                     link.tooltipProperty().set(element -> TTooltip.of(
                             Component.translatable(ProfileTable.isDroppedItem(row)
@@ -1142,7 +1218,9 @@ public final class MobCapScreen extends TScreenPlus {
                     link.eClicked.addListener(ignored -> {
                         if (ProfileTable.isDroppedItem(row)) openItemSummaryFromProfile();
                         else openLocate(row.label(), source.scope(), source.range(),
-                                row.kind() == EntityProfiler.DashboardKind.BLOCK_ENTITY, startedProfileOrigin);
+                                row.kind() == EntityProfiler.DashboardKind.BLOCK_ENTITY, startedProfileOrigin,
+                                row.kind() == EntityProfiler.DashboardKind.SCHEDULED_BLOCK
+                                        || row.kind() == EntityProfiler.DashboardKind.SCHEDULED_FLUID ? row.kind() : null);
                     });
                     results.addRel(link);
                     label.setBounds(0, 0, bounds.width, height);
@@ -1327,6 +1405,12 @@ public final class MobCapScreen extends TScreenPlus {
 
     private void openLocate(String type, MobQueryOptions.Scope sourceScope, int sourceRange, boolean blockOnly,
                             @Nullable EntityLocateNetworking.Origin origin) {
+        openLocate(type, sourceScope, sourceRange, blockOnly, origin, null);
+    }
+
+    private void openLocate(String type, MobQueryOptions.Scope sourceScope, int sourceRange, boolean blockOnly,
+                            @Nullable EntityLocateNetworking.Origin origin,
+                            @Nullable EntityProfiler.DashboardKind tickKind) {
         if (profileMode) profileScroll = page.scrollAmountProperty().get();
         else entityView = captureView();
         waitingTicks = 0;
@@ -1337,6 +1421,7 @@ public final class MobCapScreen extends TScreenPlus {
         locateMode = true;
         locateType = type;
         locateBlockOnly = blockOnly;
+        locateTickKind = tickKind;
         restoreView(null);
         locateOrigin = origin;
         scope = sourceScope;
@@ -1396,7 +1481,7 @@ public final class MobCapScreen extends TScreenPlus {
     }
 
     private EntityLocateOptions locateOptions() {
-        return new EntityLocateOptions(locateType, scope, parsedRange(), lazy, detail);
+        return new EntityLocateOptions(locateType, scope, parsedRange(), locateTickKind == null && lazy, detail);
     }
 
     private ItemQueryOptions itemOptions() {
@@ -1410,7 +1495,7 @@ public final class MobCapScreen extends TScreenPlus {
             return options.validationError() == null ? options.command() : null;
         }
         if (entityTab && locateMode) {
-            if (locateBlockOnly || locateOrigin != null) return null;
+            if (locateBlockOnly || locateOrigin != null || locateTickKind != null) return null;
             var options = locateOptions();
             return options.validationError() == null ? options.command() : null;
         }
@@ -1440,6 +1525,8 @@ public final class MobCapScreen extends TScreenPlus {
         if (chunkTab) return ClientPlayNetworking.canSend(ChunkLoaderNetworking.Request.TYPE)
                 || (!chunkHasMobs && ClientPlayNetworking.canSend(ChunkLoaderNetworking.LegacyRequest.TYPE));
         if (itemTab) return ClientPlayNetworking.canSend(ItemNetworking.Request.TYPE);
+        if (entityTab && locateMode && locateTickKind != null)
+            return ClientPlayNetworking.canSend(EntityLocateNetworking.ScheduledRequest.TYPE);
         if (entityTab && locateMode && locateOrigin != null)
             return ClientPlayNetworking.canSend(EntityLocateNetworking.OriginRequest.TYPE);
         if (entityTab && locateMode) return locateBlockOnly
@@ -1491,6 +1578,9 @@ public final class MobCapScreen extends TScreenPlus {
             ClientPlayNetworking.send(new ChunkLoaderNetworking.Request(requestId, chunkFilter, chunkHasMobs));
         else if (chunkTab) ClientPlayNetworking.send(new ChunkLoaderNetworking.LegacyRequest(requestId, chunkFilter));
         else if (itemTab) ClientPlayNetworking.send(new ItemNetworking.Request(requestId, itemOptions()));
+        else if (entityTab && locateMode && locateTickKind != null)
+            ClientPlayNetworking.send(new EntityLocateNetworking.ScheduledRequest(requestId, locateOptions(),
+                    locateTickKind == EntityProfiler.DashboardKind.SCHEDULED_FLUID, locateOrigin));
         else if (entityTab && locateMode && locateOrigin != null)
             ClientPlayNetworking.send(new EntityLocateNetworking.OriginRequest(requestId, locateOptions(), locateBlockOnly, locateOrigin));
         else if (entityTab && locateMode && locateBlockOnly)
@@ -1531,10 +1621,28 @@ public final class MobCapScreen extends TScreenPlus {
             handleStatus(response.status().name());
             return;
         }
+
         lastMobs = response;
         lastCap = null;
         lastMessage = null;
         renderMobs(response);
+    }
+
+    private void handleScheduledLocate(EntityLocateNetworking.ScheduledResponse response) {
+        if (response.status() == EntityLocateNetworking.ScheduledStatus.STARTED) {
+            waitingTicks = Integer.MAX_VALUE;
+            showMessage(Component.translatable("entity-detective.locate.scheduled_scanning"));
+        } else if (response.status() == EntityLocateNetworking.ScheduledStatus.OK
+                && response.result() != null && response.result().id() == response.id()
+                && response.result().status() == MobQueryNetworking.Status.OK) {
+            showMobs(response.result());
+        } else {
+            waitingTicks = 0;
+            if (response.status() == EntityLocateNetworking.ScheduledStatus.BUSY)
+                showMessage(Component.translatable("entity-detective.profile.busy"));
+            else handleStatus(response.status() == EntityLocateNetworking.ScheduledStatus.OK
+                    ? "ERROR" : response.status().name());
+        }
     }
 
     private void showItems(ItemNetworking.Response response) {
@@ -1710,6 +1818,8 @@ public final class MobCapScreen extends TScreenPlus {
     private void renderMobs(MobQueryNetworking.Response response) {
         clearResults();
         int y = 8;
+        if (entityTab && locateMode && locateTickKind != null)
+            y = addLine(Component.translatable("entity-detective.locate.scheduled_results"), y);
         for (var row : response.rows()) {
             Component text = switch (row.kind()) {
                 case WORLD -> Component.translatable(entityTab ? "entity-detective.entity.world_count"
@@ -1747,7 +1857,8 @@ public final class MobCapScreen extends TScreenPlus {
             }
         }
         if (response.rows().isEmpty()) y = addLine(Component.translatable(
-                entityTab ? "entity-detective.entity.no_results" : "entity-detective.mob.no_results"), y);
+                entityTab && locateMode && locateTickKind != null ? "entity-detective.locate.scheduled_no_results"
+                        : entityTab ? "entity-detective.entity.no_results" : "entity-detective.mob.no_results"), y);
         if (response.truncated()) y = addLine(Component.translatable("entity-detective.mob.truncated"), y);
         finishResults(y);
     }

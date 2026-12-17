@@ -17,6 +17,22 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ProfileNetworkingTest {
+    @Test
+    void extendedResultsRoundTripAndLegacyResultsExcludeScheduledKinds() {
+        var entity = new EntityProfiler.DashboardRow(EntityProfiler.DashboardKind.ENTITY, "minecraft:cow", 100, 10);
+        var block = new EntityProfiler.DashboardRow(EntityProfiler.DashboardKind.SCHEDULED_BLOCK, "minecraft:repeater", 40, 2);
+        var fluid = new EntityProfiler.DashboardRow(EntityProfiler.DashboardKind.SCHEDULED_FLUID, "minecraft:lava", 30, 1);
+        var snapshot = new EntityProfiler.DashboardSnapshot(100, false, List.of(fluid, block, entity));
+        var extended = new ProfileNetworking.ExtendedResponse(ProfileNetworking.response(7, snapshot));
+        var output = buffer();
+        ProfileNetworking.ExtendedResponse.CODEC.encode(output, extended);
+        assertEquals(extended, ProfileNetworking.ExtendedResponse.CODEC.decode(output));
+        var legacy = ProfileNetworking.legacyResponse(7, snapshot);
+        assertEquals(List.of(entity), legacy.rows());
+        assertEquals(100, legacy.totalNanos());
+        assertEquals(10, legacy.totalCount());
+    }
+
     private RegistryFriendlyByteBuf buffer() {
         return new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
     }

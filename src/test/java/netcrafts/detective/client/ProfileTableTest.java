@@ -17,6 +17,17 @@ class ProfileTableTest {
     private final List<DashboardRow> rows = List.of(pig, hopper, cow);
 
     @Test
+    void scheduledRatesPreserveInfrequentUpdatesWithoutChangingEntityCounts() {
+        assertEquals("<0.01", ProfileTable.count(
+                new DashboardRow(DashboardKind.SCHEDULED_FLUID, "minecraft:lava", 20, 1), 6000));
+        assertEquals("0.01", ProfileTable.count(
+                new DashboardRow(DashboardKind.SCHEDULED_BLOCK, "minecraft:repeater", 20, 1), 100));
+        assertEquals("0.00", ProfileTable.count(
+                new DashboardRow(DashboardKind.SCHEDULED_BLOCK, "minecraft:repeater", 0, 0), 100));
+        assertEquals("1", ProfileTable.count(cow, 2));
+    }
+
+    @Test
     void onlyDroppedItemEntityOpensItemSummary() {
         assertTrue(ProfileTable.isDroppedItem(new DashboardRow(DashboardKind.ENTITY, "minecraft:item", 1, 1)));
         assertFalse(ProfileTable.isDroppedItem(new DashboardRow(DashboardKind.BLOCK_ENTITY, "minecraft:item", 1, 1)));

@@ -24,13 +24,16 @@ A [Fabric](https://fabricmc.net/) mod for Minecraft that gives admins server-sid
 │   ├── locate <type>          — Locate entities or block entities by type ID (tab-complete from live world)
 │   │       Flags: --lazy-only (entities only), --world, --detail, --ticking-only (block entities only)
 │   │       Range: --range <chunks> [--lazy-only] [--detail] [--ticking-only]
+│   ├── locate --bt <type>     — Observe scheduled block tick positions
+│   ├── locate --ft <type>     — Observe scheduled fluid tick positions
+│   │       Flags: --world <dim> or --range <chunks>, plus --detail
 │   ├── --range <chunks>       — Census of every entity type within range (instant)
    ├── profile <type> [ticks] — MSPT profiling of one entity or block entity type
    │       Accepts: entity type IDs (e.g. minecraft:zombie) or block entity type IDs (e.g. minecraft:hopper)
    │       Default: 100 ticks (5 s) | Min: 20 | Max: 6000
    │       Flags: --world <dim>, --debug (block entities only)
    │       Range: --range <chunks> (snapshots player position at start)
-   └── profile all [ticks]    — Profile every entity and block entity type, sorted by MSPT cost
+   └── profile all [ticks]    — Profile entities, block entities, and scheduled block/fluid ticks by MSPT
 │           Bare: all dimensions | --world <dim>: one dimension | --range <chunks>: chunk square
 │
 └── item                       — Dropped item summary per dimension
@@ -71,7 +74,7 @@ Install Entity Detective and [TCDCommons API 5.11.0 for Minecraft 26.4](https://
 - **Items:** Summarize or locate dropped items by type and dimension.
 - **Chunks:** View portal loaders and stasis chambers. **Has lazy mobs** is enabled by default; turn it off to see all loaders, or use `--hasmobs` with chunk commands in chat.
 
-Use the controls to filter results, and the circular arrow to refresh. Locate dropdowns show matching types currently loaded on the server; clicking a summary or profile result opens its Locate view. Clicking `minecraft:item` in a profile opens the Items summary instead. Highlighted coordinates in your current dimension suggest a teleport command.
+Use the controls to filter results, and the circular arrow to refresh. Locate dropdowns show matching entity and block-entity types currently loaded on the server, plus scheduled tick types from the latest profile. Clicking a summary or profile result opens its Locate view. Clicking `minecraft:item` in a profile opens the Items summary instead. Highlighted coordinates in your current dimension suggest a teleport command.
 
 The dashboard uses the same permissions and cooldowns as chat commands. Profiling and hotspot scans start only when requested and continue if the dashboard closes.  Chat commands also work without the client mod.
 
@@ -227,6 +230,12 @@ Entity and block-entity profiling measures server-side ticks only, including in 
 Entity Detective times server-side entity `tick` and passenger `rideTick` calls separately, including overrides. Passenger traversal is outside the vehicle's measured call, so its time is not counted twice. The measurements do not include surrounding work such as `commonTick` or passenger traversal.
 
 In the inspected fabric-carpet v26.1 source, the per-entity profiler instead includes passenger work in the vehicle's measurement; this comparison does not necessarily apply to later Carpet versions.
+
+### Scheduled block and fluid ticks
+
+All-types profiles also report scheduled block and fluid updates, with separate categories and their contribution to the measured total MSPT. Random ticks are not included. The average is milliseconds per update, while the fractional count is updates per server tick; entity counts remain rounded average ticking counts. Single-type profiles continue to cover entities and block entities only. The dashboard requires an updated client to show the new categories.
+
+Click a block tick (BT) or fluid tick (FT) profile result to locate positions, or use `/ed entity locate --bt minecraft:repeater --detail` and `/ed entity locate --ft minecraft:lava --detail`. Both commands accept `--world <dim>` or `--range <chunks>` before `--detail`. Locate observes matching scheduled updates for 100 server ticks; refresh starts a new observation. Results show distinct positions seen during that scan, not positions retained from the profile. Infrequent updates may be missed, and no results do not prove inactivity. The scan does not load chunks and reports when results are truncated.
 
 ### Chunk loaders
 

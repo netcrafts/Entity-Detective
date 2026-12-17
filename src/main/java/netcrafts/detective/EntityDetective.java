@@ -53,6 +53,7 @@ public class EntityDetective implements ModInitializer {
 			EntityProfiler.INSTANCE.cancelDashboard(handler.player.getUUID(), handler);
 		});
 		ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+			EntityProfiler.INSTANCE.cancelScheduledLocate();
 			EntityProfiler.INSTANCE.cancelDashboard(null, null);
 			ProfileTypeNetworking.clearCooldowns();
 			AvailableTypeNetworking.clearCooldowns();

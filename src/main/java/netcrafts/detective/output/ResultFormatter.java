@@ -17,6 +17,8 @@ import net.minecraft.world.entity.Mob;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.material.Fluid;
 
 import org.jetbrains.annotations.Nullable;
 
@@ -31,6 +33,7 @@ import netcrafts.detective.query.EntityQuery.ItemTypeCount;
 import netcrafts.detective.query.EntityQuery.EntityTypeCount;
 import netcrafts.detective.query.EntityQuery.QueryResult;
 import netcrafts.detective.query.RangeFilter;
+import netcrafts.detective.query.ProfileRate;
 import netcrafts.detective.query.MobCapInfo.CategoryInfo;
 
 import java.util.ArrayList;
@@ -305,8 +308,43 @@ public class ResultFormatter {
         }
     }
 
+    public static void sendScheduledLocateResults(CommandSourceStack source, EntityProfiler.ScheduledLocateResult result,
+                                                   String label, boolean detail) {
+        if (result.positions().isEmpty()) {
+            source.sendSuccess(() -> Component.literal("No " + label
+                    + " updates were observed during the 100-tick scan.").withStyle(ChatFormatting.YELLOW), false);
+            return;
+        }
+        String playerDim = source.getLevel().dimension().identifier().toString();
+        String target = tpTarget(source);
+        result.byDimension().forEach((dimension, chunks) -> {
+            String dimensionId = dimension.identifier().toString();
+            String dimName = dimension.identifier().getNamespace().equals("minecraft")
+                    ? dimensionName(dimension) : dimensionId;
+            long total = chunks.stream().mapToLong(chunk -> chunk.positions().size()).sum();
+            source.sendSuccess(() -> Component.literal("-- " + label + " [" + dimName + "]: "
+                    + total + " positions observed during 100 ticks --").withStyle(ChatFormatting.GOLD), false);
+            int shown = Math.min(chunks.size(), MAX_CHUNKS_SHOWN);
+            for (int i = 0; i < shown; i++) {
+                var chunk = chunks.get(i);
+                source.sendSuccess(() -> formatPositionChunkLine(chunk, target, dimensionId, playerDim, "positions"), false);
+                if (detail) for (var pos : chunk.positions())
+                    source.sendSuccess(() -> formatBEPosLine(pos, target, dimensionId, playerDim), false);
+            }
+            if (chunks.size() > shown) source.sendSuccess(() -> Component.literal(
+                    "  ...and " + (chunks.size() - shown) + " more chunks.").withStyle(ChatFormatting.GRAY), false);
+        });
+        if (result.truncated()) source.sendSuccess(() -> Component.literal(
+                "  Results truncated; narrow the scope to see more positions.").withStyle(ChatFormatting.YELLOW), false);
+    }
+
         private static MutableComponent formatBEChunkLine(
             BELocateResult r, String tpTarget, String targetDim, String playerDim) {
+        return formatPositionChunkLine(r, tpTarget, targetDim, playerDim, "block entities");
+    }
+
+    private static MutableComponent formatPositionChunkLine(
+            BELocateResult r, String tpTarget, String targetDim, String playerDim, String description) {
         ChunkPos pos = r.chunkPos();
         int count = r.positions().size();
         int midX = pos.getMiddleBlockX();
@@ -317,7 +355,7 @@ public class ResultFormatter {
                 String.format("  [%d, %d]", pos.x(), pos.z()))
             .withStyle(teleportLinkStyle(tpCommand, targetDim, playerDim, ChatFormatting.AQUA));
 
-        MutableComponent countPart = Component.literal(" — " + count + " block entities")
+        MutableComponent countPart = Component.literal(" — " + count + " " + description)
                 .withStyle(ChatFormatting.WHITE);
 
         return coords.append(countPart);
@@ -660,21 +698,23 @@ public class ResultFormatter {
             int ticks,
             String scopeLabel,
             Map<EntityType<?>, long[]> perType,
-            Map<BlockEntityType<?>, long[]> perBEType) {
+            Map<BlockEntityType<?>, long[]> perBEType,
+            Map<Block, long[]> perBlockType,
+            Map<Fluid, long[]> perFluidType) {
 
         source.sendSuccess(() -> Component.literal(
                 String.format("-- Base Profile: %s (%d ticks) --", scopeLabel, ticks))
                 .withStyle(ChatFormatting.GOLD), false);
 
         // Build a unified list of (modPrefix, displayName, nanos, ticks) records
-        record ProfileRow(String prefix, String name, long nanos, long count) {}
+        record ProfileRow(String prefix, String name, long nanos, long count, boolean scheduled) {}
         List<ProfileRow> rows = new ArrayList<>();
 
         for (var entry : perType.entrySet()) {
             @Nullable Identifier id = BuiltInRegistries.ENTITY_TYPE.getKey(entry.getKey());
             String prefix = id != null ? modPrefix(id) : "";
             String name   = id != null ? id.getPath() : entry.getKey().getDescriptionId();
-            rows.add(new ProfileRow(prefix, name, entry.getValue()[0], entry.getValue()[1]));
+            rows.add(new ProfileRow(prefix, name, entry.getValue()[0], entry.getValue()[1], false));
         }
 
         for (var entry : perBEType.entrySet()) {
@@ -683,15 +723,27 @@ public class ResultFormatter {
             String rawName = id != null ? id.getPath() : entry.getKey().toString();
             // Prefix block entities to distinguish them from mobs with the same short name
             String name = "[be] " + rawName;
-            rows.add(new ProfileRow(prefix, name, entry.getValue()[0], entry.getValue()[1]));
+            rows.add(new ProfileRow(prefix, name, entry.getValue()[0], entry.getValue()[1], false));
         }
 
+        for (var entry : perBlockType.entrySet()) {
+            @Nullable Identifier id = BuiltInRegistries.BLOCK.getKey(entry.getKey());
+            rows.add(new ProfileRow(id != null ? modPrefix(id) : "",
+                    "[BT] " + (id != null ? id.getPath() : entry.getKey().toString()),
+                    entry.getValue()[0], entry.getValue()[1], true));
+        }
+        for (var entry : perFluidType.entrySet()) {
+            @Nullable Identifier id = BuiltInRegistries.FLUID.getKey(entry.getKey());
+            rows.add(new ProfileRow(id != null ? modPrefix(id) : "",
+                    "[FT] " + (id != null ? id.getPath() : entry.getKey().toString()),
+                    entry.getValue()[0], entry.getValue()[1], true));
+        }
         long totalNanos = rows.stream().mapToLong(ProfileRow::nanos).sum();
         long totalCount = rows.stream().mapToLong(ProfileRow::count).sum();
 
         if (totalCount == 0) {
             source.sendSuccess(() -> Component.literal(
-                    "  No entities or block entities ticked during the sample window.")
+                    "  No measured entity, block entity, scheduled block or fluid ticks in the sample window.")
                     .withStyle(ChatFormatting.YELLOW), false);
             return;
         }
@@ -700,8 +752,12 @@ public class ResultFormatter {
 
         double totalMs = divider * totalNanos;
         double totalAvg = (double) totalCount / ticks;
-        source.sendSuccess(() -> Component.literal(
-                String.format("  %7.3fmspt  TOTAL \u00d7%.0f", totalMs, totalAvg))
+        boolean hasScheduled = !perBlockType.isEmpty() || !perFluidType.isEmpty();
+        String totalLine = hasScheduled
+                ? String.format("  %7.3fmspt  TOTAL (%s ticks/updates per server tick)",
+                        totalMs, ProfileRate.format(totalCount, ticks))
+                : String.format("  %7.3fmspt  TOTAL \u00d7%.0f", totalMs, totalAvg);
+        source.sendSuccess(() -> Component.literal(totalLine)
                 .withStyle(ChatFormatting.GOLD), false);
 
         rows.sort((a, b) -> Long.compare(b.nanos(), a.nanos()));
@@ -716,16 +772,15 @@ public class ResultFormatter {
             if (!row.prefix().isEmpty()) {
                 line.append(Component.literal(row.prefix()).withStyle(ChatFormatting.GOLD));
             }
-            line.append(Component.literal(
-                    String.format("%s \u00d7%.0f", row.name(), avgCount))
+            line.append(Component.literal(row.scheduled()
+                    ? String.format("%s %s updates/tick", row.name(),
+                            ProfileRate.format(row.count(), ticks))
+                    : String.format("%s \u00d7%.0f", row.name(), avgCount))
                     .withStyle(ChatFormatting.WHITE));
             source.sendSuccess(() -> line, false);
         }
 
-        double totalMs2 = divider * totalNanos;
-        double totalAvg2 = (double) totalCount / ticks;
-        source.sendSuccess(() -> Component.literal(
-                String.format("  %7.3fmspt  TOTAL \u00d7%.0f", totalMs2, totalAvg2))
+        source.sendSuccess(() -> Component.literal(totalLine)
                 .withStyle(ChatFormatting.GOLD), false);
     }
 
