@@ -63,6 +63,31 @@ public class ResultFormatter {
     // -------------------------------------------------------------------------
     // Hotspot display
     // -------------------------------------------------------------------------
+    public static void sendCombinedHotspotResults(CommandSourceStack source,
+                                                    List<EntityProfiler.ChunkHotspot> results, int ticks) {
+        source.sendSuccess(() -> Component.literal("-- Top chunk hotspots (" + ticks + " tick sample) --")
+                .withStyle(ChatFormatting.GOLD), false);
+        if (results.isEmpty()) {
+            source.sendSuccess(() -> Component.literal("  No measured tick activity.")
+                    .withStyle(ChatFormatting.YELLOW), false);
+            return;
+        }
+        String currentDim = (source.getEntity() != null ? source.getEntity().level() : source.getLevel())
+                .dimension().identifier().toString();
+        String target = tpTarget(source);
+        for (var row : results) {
+            var chunk = row.chunk();
+            String dimension = row.dim().identifier().toString();
+            String command = String.format("/tp %s %d ~ %d", target,
+                    chunk.getMiddleBlockX(), chunk.getMiddleBlockZ());
+            var coords = Component.literal("[" + chunk.x() + ", " + chunk.z() + "]")
+                    .withStyle(teleportLinkStyle(command, dimension, currentDim, ChatFormatting.AQUA));
+            source.sendSuccess(() -> Component.literal(String.format(java.util.Locale.ROOT, "  %.3f MSPT  ",
+                            row.nanos() / (ticks * 1_000_000.0)))
+                    .append(coords).append(Component.literal("  " + dimension).withStyle(ChatFormatting.GRAY)), false);
+        }
+    }
+
     public static void sendHotspotResults(
         CommandSourceStack source,
         List<HotspotResult> results,

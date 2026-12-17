@@ -25,6 +25,67 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class EntityProfilerDashboardTest {
     @Test
+    void combinedHotspotRanksChunkTotalsAndSeparatesCategories() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        var profiler = EntityProfiler.INSTANCE;
+        var owner = UUID.randomUUID();
+        var connection = new Object();
+        var result = new AtomicReference<List<EntityProfiler.ChunkHotspot>>();
+        try {
+            assertTrue(profiler.startCombinedHotspot(owner, connection, result::set, () -> {}));
+            assertFalse(profiler.startCombinedHotspot(owner, connection, ignored -> {}, () -> {}));
+            for (int i = 0; i < 12; i++)
+                profiler.recordCombinedHotspot(Level.OVERWORLD, new BlockPos(i * 16, 0, 0),
+                        EntityProfiler.DashboardKind.ENTITY, "minecraft:test", i + 1);
+            for (var kind : List.of(EntityProfiler.DashboardKind.ENTITY, EntityProfiler.DashboardKind.BLOCK_ENTITY,
+                    EntityProfiler.DashboardKind.SCHEDULED_BLOCK, EntityProfiler.DashboardKind.SCHEDULED_FLUID))
+                profiler.recordCombinedHotspot(Level.NETHER, BlockPos.ZERO, kind, "minecraft:test", 10);
+            profiler.recordCombinedHotspot(Level.NETHER, BlockPos.ZERO,
+                    EntityProfiler.DashboardKind.ENTITY, "minecraft:test", 5);
+            for (int i = 0; i < 19; i++) profiler.onServerTick(null);
+            assertNull(result.get());
+            profiler.onServerTick(null);
+            assertEquals(10, result.get().size());
+            var first = result.get().getFirst();
+            assertEquals(Level.NETHER, first.dim());
+            assertEquals(45, first.nanos());
+            assertEquals(4, first.contributors().size());
+            assertEquals(2, first.contributors().getFirst().count());
+            assertEquals(12, result.get().get(1).nanos());
+            assertEquals(4, result.get().getLast().nanos());
+            assertTrue(profiler.startCombinedHotspot(owner, connection, result::set, () -> {}));
+            for (int i = 0; i < 20; i++) profiler.onServerTick(null);
+            assertTrue(result.get().isEmpty());
+        } finally {
+            profiler.cancelCombinedHotspot();
+        }
+    }
+
+    @Test
+    void cancelledAndFailedCombinedHotspotReleaseProfiler() {
+        var profiler = EntityProfiler.INSTANCE;
+        var owner = UUID.randomUUID();
+        var connection = new Object();
+        var failed = new AtomicBoolean();
+        try {
+            assertTrue(profiler.startCombinedHotspot(owner, connection, ignored -> {}, () -> {}));
+            profiler.cancelDashboard(owner, new Object());
+            assertFalse(profiler.startCombinedHotspot(owner, connection, ignored -> {}, () -> {}));
+            profiler.cancelDashboard(owner, connection);
+            assertTrue(profiler.startCombinedHotspot(null, null, ignored -> {}, () -> {}));
+            profiler.cancelCombinedHotspot();
+            assertTrue(profiler.startCombinedHotspot(owner, connection,
+                    ignored -> { throw new IllegalStateException("test failure"); }, () -> failed.set(true)));
+            for (int i = 0; i < 20; i++) profiler.onServerTick(null);
+            assertTrue(failed.get());
+            assertTrue(profiler.startCombinedHotspot(owner, connection, ignored -> {}, () -> {}));
+        } finally {
+            profiler.cancelCombinedHotspot();
+        }
+    }
+
+    @Test
     void scheduledLocateObservesOnlyMatchingPositionsWithinScopeAndReleasesProfiler() {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();

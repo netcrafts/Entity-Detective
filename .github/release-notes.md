@@ -4,8 +4,7 @@
   One line per feature or fix. Keep entries short and user-facing.
   -->
 
-- **New**: All-types profiles include scheduled block and fluid tick costs alongside entities and block entities. Random ticks are not included.
-- **New**: Locate observed block and fluid tick positions in the dashboard or with `/ed entity locate --bt <type>` and `--ft <type>`. Each scan observes updates for 100 server ticks.
-- **Dashboard**: Profile results now show color-coded categories, average update rates, and direct links to Locate.
-- **Fix**: Singleplayer profiling excludes client-side ticks, and passenger ticks are measured separately from vehicle ticks to avoid overlapping attribution.
-- **Note**: Entity timings cover `tick` and `rideTick`, excluding surrounding work such as `commonTick` and passenger traversal. Scheduled Locate may miss infrequent updates.
+- **Dashboard**: Hotspot has its own tab with the top ten chunks by combined measured MSPT. Expand a chunk to see contributors grouped by category and type.
+- **Hotspot**: Scans now include entities, block entities, and scheduled block and fluid ticks across loaded dimensions, without an MSPT threshold. Random ticks are not included.
+- **Commands**: `/ed hotspot` reports the same top-ten chunk totals in chat; the minimum MSPT argument has been removed.
+- **Navigation**: Hotspot chunk coordinates suggest teleport commands in the current dimension.

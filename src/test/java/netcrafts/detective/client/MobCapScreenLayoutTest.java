@@ -101,16 +101,6 @@ class MobCapScreenLayoutTest {
     }
 
     @Test
-    void hotspotThresholdRequiresANonNegativeFiniteNumber() {
-        assertEquals(0.0, MobCapScreen.parseHotspotThreshold("0"));
-        assertEquals(2.5, MobCapScreen.parseHotspotThreshold("2.5"));
-        org.junit.jupiter.api.Assertions.assertNull(MobCapScreen.parseHotspotThreshold(""));
-        org.junit.jupiter.api.Assertions.assertNull(MobCapScreen.parseHotspotThreshold("-1"));
-        org.junit.jupiter.api.Assertions.assertNull(MobCapScreen.parseHotspotThreshold("NaN"));
-        org.junit.jupiter.api.Assertions.assertNull(MobCapScreen.parseHotspotThreshold("Infinity"));
-    }
-
-    @Test
     void dynamicallyAddedHeadersInitializeTheirChildren() {
         var panel = new TPanelElement();
         panel.setBounds(10, 20, 320, 200);

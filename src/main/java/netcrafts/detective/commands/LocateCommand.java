@@ -9,7 +9,6 @@ import net.fabricmc.fabric.api.permission.v1.PermissionPredicates;
 
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
-import net.minecraft.commands.arguments.DoubleArgument;
 import net.minecraft.commands.arguments.IdentifierArgument;
 import net.minecraft.commands.arguments.IntegerArgument;
 import net.minecraft.commands.arguments.StringArgument;
@@ -554,12 +553,9 @@ public class LocateCommand {
                         )
                     )
                 )
-                // /entitydetective hotspot [minMspt] — top-5 entity hotspot scan (20-tick sample, all dimensions)
+                // /entitydetective hotspot — top-10 combined chunk scan
                 .then(Commands.literal("hotspot")
-                    .executes(ctx -> executeHotspot(ctx, 2.0))
-                    .then(Commands.argument("minMspt", DoubleArgument.doubleArg(0.0))
-                        .executes(ctx -> executeHotspot(ctx, DoubleArgument.getDouble(ctx, "minMspt")))
-                    )
+                    .executes(LocateCommand::executeHotspot)
                 )
 
                 // /entitydetective chunks — list all active portal loaders and stasis chambers
@@ -592,11 +588,19 @@ public class LocateCommand {
         dispatcher.register(Commands.literal("ed").requires(permission).redirect(mainNode));
     }
 
-    private static int executeHotspot(CommandContext<CommandSourceStack> ctx, double minMspt) {
+    private static int executeHotspot(CommandContext<CommandSourceStack> ctx) {
         if (onCooldown(ctx)) return 0;
         CommandSourceStack source = ctx.getSource();
         try {
-            if (!EntityProfiler.INSTANCE.startHotspot(source, minMspt)) return 0;
+            ServerPlayer player = source.getEntity() instanceof ServerPlayer p ? p : null;
+            if (!EntityProfiler.INSTANCE.startCombinedHotspot(player == null ? null : player.getUUID(),
+                    player == null ? null : player.connection,
+                    results -> ResultFormatter.sendCombinedHotspotResults(source, results, 20),
+                    () -> source.sendFailure(Component.literal(ERR_INTERNAL)))) {
+                source.sendFailure(Component.literal("A profile is already running. Wait for it to complete."));
+                return 0;
+            }
+            source.sendSuccess(() -> Component.literal("Scanning chunk hotspots (20 ticks)..."), false);
             return 1;
         } catch (Exception e) {
             EntityDetective.LOGGER.error("EntityDetective: unexpected error in hotspot command", e);

@@ -25,7 +25,9 @@ public abstract class ScheduledTickMixin {
         }
         long start = System.nanoTime();
         original.call(state, world, pos, random);
-        profiler.recordScheduledBlock(state.getBlock(), System.nanoTime() - start);
+        long elapsed = System.nanoTime() - start;
+        if (profiler.isCombinedHotspotMode()) profiler.recordHotspotBlock(state.getBlock(), world, pos, elapsed);
+        else profiler.recordScheduledBlock(state.getBlock(), elapsed);
     }
 
     @WrapOperation(method = "tickFluid", at = @At(value = "INVOKE",
@@ -40,6 +42,8 @@ public abstract class ScheduledTickMixin {
         }
         long start = System.nanoTime();
         original.call(state, world, pos, block);
-        profiler.recordScheduledFluid(state.getType(), System.nanoTime() - start);
+        long elapsed = System.nanoTime() - start;
+        if (profiler.isCombinedHotspotMode()) profiler.recordHotspotFluid(state.getType(), world, pos, elapsed);
+        else profiler.recordScheduledFluid(state.getType(), elapsed);
     }
 }

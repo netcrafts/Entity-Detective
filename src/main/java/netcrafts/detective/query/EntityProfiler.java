@@ -66,6 +66,7 @@ public class EntityProfiler {
     private @Nullable Object dashboardConnection;
     private @Nullable Consumer<DashboardSnapshot> dashboardCompletion;
     private @Nullable Consumer<List<HotspotResult>> dashboardHotspotCompletion;
+    private @Nullable Consumer<List<ChunkHotspot>> chunkHotspotCompletion;
     private @Nullable Runnable dashboardFailure;
     private @Nullable Consumer<ScheduledLocateResult> scheduledLocateCompletion;
     private @Nullable Block scheduledLocateBlock;
@@ -161,11 +162,20 @@ public class EntityProfiler {
      * Used by {@code /ed hotspot}.
      */
     private boolean hotspotMode = false;
+    private boolean combinedHotspotMode = false;
     /** Minimum MSPT a chunk must exceed to appear in hotspot results. Default 2.0. */
     private double hotspotThreshold = 2.0;
 
     /** dim → chunk → typeId → [totalNanos, entityTickCount] */
     private final Map<ResourceKey<Level>, Map<ChunkPos, Map<Identifier, long[]>>> hotspotData = new LinkedHashMap<>();
+    private final Map<ResourceKey<Level>, Map<ChunkPos, Map<HotspotType, long[]>>> combinedHotspotData = new LinkedHashMap<>();
+
+    public record HotspotType(DashboardKind kind, String id) {}
+    public record HotspotContributor(HotspotType type, long nanos, long count) {}
+    public record ChunkHotspot(ChunkPos chunk, ResourceKey<Level> dim, long nanos,
+                               List<HotspotContributor> contributors) {
+        public ChunkHotspot { contributors = List.copyOf(contributors); }
+    }
 
     /**
      * A single hotspot result row: the dominant (highest-MSPT) entity type in one chunk.
@@ -233,6 +243,7 @@ public class EntityProfiler {
         dashboardConnection = null;
         dashboardCompletion = null;
         dashboardHotspotCompletion = null;
+        chunkHotspotCompletion = null;
         dashboardFailure = null;
         resetState();
     }
@@ -242,6 +253,16 @@ public class EntityProfiler {
         active = false;
         dashboardOwner = null;
         dashboardConnection = null;
+        dashboardFailure = null;
+        resetState();
+    }
+
+    public void cancelCombinedHotspot() {
+        if (chunkHotspotCompletion == null) return;
+        active = false;
+        dashboardOwner = null;
+        dashboardConnection = null;
+        chunkHotspotCompletion = null;
         dashboardFailure = null;
         resetState();
     }
@@ -338,6 +359,10 @@ public class EntityProfiler {
         return active && hotspotMode;
     }
 
+    public boolean isCombinedHotspotMode() {
+        return active && combinedHotspotMode;
+    }
+
     /**
      * Returns true if this block entity should be timed this tick.
      * Called from {@link netcrafts.detective.mixin.BlockEntityTickMixin} — hot path.
@@ -345,6 +370,7 @@ public class EntityProfiler {
     public boolean shouldTimeBE(BlockEntity be) {
         Level world = be.getLevel();
         if (!(world instanceof ServerLevel) || !active) return false;
+        if (combinedHotspotMode) return true;
         if (allTypesMode) {
             if (targetDim != null && !world.dimension().equals(targetDim)) return false;
             if (chunkRange < 0 || targetDim == null) return true; // whole-dim or global mode
@@ -368,7 +394,7 @@ public class EntityProfiler {
     }
 
     boolean shouldTimeScheduledTick(ResourceKey<Level> dimension, BlockPos pos) {
-        if (!active || !allTypesMode || hotspotMode) return false;
+        if (!active || (!allTypesMode && !combinedHotspotMode)) return false;
         if (targetDim == null) return true;
         if (!dimension.equals(targetDim)) return false;
         return chunkRange < 0 || containsChunk(dimension, pos.getX() >> 4, pos.getZ() >> 4);
@@ -429,6 +455,19 @@ public class EntityProfiler {
         dashboardOwner = owner;
         dashboardConnection = connection;
         dashboardHotspotCompletion = completion;
+        dashboardFailure = failure;
+        active = true;
+        return true;
+    }
+
+    public boolean startCombinedHotspot(@Nullable UUID owner, @Nullable Object connection,
+                                        Consumer<List<ChunkHotspot>> completion, Runnable failure) {
+        if (active) return false;
+        prepareHotspot(0);
+        combinedHotspotMode = true;
+        dashboardOwner = owner;
+        dashboardConnection = connection;
+        chunkHotspotCompletion = completion;
         dashboardFailure = failure;
         active = true;
         return true;
@@ -831,15 +870,43 @@ public class EntityProfiler {
      */
     public void recordHotspot(Entity entity, Level world, long nanos) {
         if (!active) return;
+        if (combinedHotspotMode) {
+            var id = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
+            recordCombinedHotspot(world.dimension(), entity.blockPosition(), DashboardKind.ENTITY,
+                    id != null ? id.toString() : entity.getType().getDescriptionId(), nanos);
+            return;
+        }
         @Nullable Identifier typeId;
         if (entity instanceof ItemEntity ie) {
             typeId = BuiltInRegistries.ITEM.getKey(ie.getItem().getItem());
         } else {
             typeId = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
         }
+
         if (typeId == null) return;
         ChunkPos chunk = ChunkPos.containing(entity.blockPosition());
         recordHotspotMeasurement(world.dimension(), chunk, typeId, nanos);
+    }
+
+    public void recordHotspotBlock(Block block, ServerLevel world, BlockPos pos, long nanos) {
+        var id = BuiltInRegistries.BLOCK.getKey(block);
+        recordCombinedHotspot(world.dimension(), pos, DashboardKind.SCHEDULED_BLOCK,
+                id != null ? id.toString() : block.toString(), nanos);
+    }
+
+    public void recordHotspotFluid(Fluid fluid, ServerLevel world, BlockPos pos, long nanos) {
+        var id = BuiltInRegistries.FLUID.getKey(fluid);
+        recordCombinedHotspot(world.dimension(), pos, DashboardKind.SCHEDULED_FLUID,
+                id != null ? id.toString() : fluid.toString(), nanos);
+    }
+
+    void recordCombinedHotspot(ResourceKey<Level> dimension, BlockPos pos, DashboardKind kind, String id, long nanos) {
+        if (!active || !combinedHotspotMode) return;
+        long[] data = combinedHotspotData.computeIfAbsent(dimension, ignored -> new LinkedHashMap<>())
+                .computeIfAbsent(ChunkPos.containing(pos), ignored -> new LinkedHashMap<>())
+                .computeIfAbsent(new HotspotType(kind, id), ignored -> new long[2]);
+        data[0] += nanos;
+        data[1]++;
     }
 
     void recordHotspotMeasurement(ResourceKey<Level> dimension, ChunkPos chunk, Identifier typeId, long nanos) {
@@ -881,7 +948,11 @@ public class EntityProfiler {
      */
     public void recordByBlockEntityType(BlockEntityType<?> type, long nanos, Level world, BlockPos pos) {
         if (!active) return;
-        if (debugMode && targetBEType != null) {
+        if (combinedHotspotMode) {
+            var id = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(type);
+            recordCombinedHotspot(world.dimension(), pos, DashboardKind.BLOCK_ENTITY,
+                    id != null ? id.toString() : type.toString(), nanos);
+        } else if (debugMode && targetBEType != null) {
             debugTickCounts.computeIfAbsent(pos, k -> new int[1])[0]++;
         } else if (locateMode && targetBEType != null) {
             debugTickCounts.computeIfAbsent(pos, k -> new int[1])[0]++;
@@ -921,6 +992,7 @@ public class EntityProfiler {
         scheduledPositionsTruncated = false;
         allTypesMode = false;
         hotspotMode = false;
+        combinedHotspotMode = false;
         hotspotThreshold = 2.0;
         locateMode = false;
         locateDetail = false;
@@ -939,6 +1011,7 @@ public class EntityProfiler {
         perBEDim.clear();
         debugTickCounts.clear();
         hotspotData.clear();
+        combinedHotspotData.clear();
     }
 
     private List<HotspotResult> computeHotspotResults() {
@@ -969,8 +1042,49 @@ public class EntityProfiler {
         return all.size() > 5 ? all.subList(0, 5) : all;
     }
 
+    private List<ChunkHotspot> computeCombinedHotspots() {
+        var chunks = new java.util.ArrayList<ChunkHotspot>();
+        combinedHotspotData.forEach((dimension, byChunk) -> byChunk.forEach((chunk, byType) -> {
+            var contributors = byType.entrySet().stream()
+                    .map(entry -> new HotspotContributor(entry.getKey(), entry.getValue()[0], entry.getValue()[1]))
+                    .sorted(java.util.Comparator.comparingLong(HotspotContributor::nanos).reversed()
+                            .thenComparing(entry -> entry.type().kind())
+                            .thenComparing(entry -> entry.type().id()))
+                    .toList();
+            long total = contributors.stream().mapToLong(HotspotContributor::nanos).sum();
+            chunks.add(new ChunkHotspot(chunk, dimension, total, contributors));
+        }));
+        return chunks.stream().sorted(java.util.Comparator.comparingLong(ChunkHotspot::nanos).reversed()
+                .thenComparing(row -> row.dim().identifier().toString())
+                .thenComparingInt(row -> row.chunk().x()).thenComparingInt(row -> row.chunk().z()))
+                .limit(10).toList();
+    }
+
     private void completeSession() {
         active = false;
+        if (chunkHotspotCompletion != null) {
+            var completion = chunkHotspotCompletion;
+            var failure = dashboardFailure;
+            dashboardOwner = null;
+            dashboardConnection = null;
+            chunkHotspotCompletion = null;
+            dashboardFailure = null;
+            try {
+                completion.accept(computeCombinedHotspots());
+            } catch (Exception e) {
+                EntityDetective.LOGGER.error("Entity Detective: failed to finalize combined hotspot scan", e);
+                if (failure != null) {
+                    try {
+                        failure.run();
+                    } catch (RuntimeException notificationError) {
+                        EntityDetective.LOGGER.error("Entity Detective: failed to report hotspot failure", notificationError);
+                    }
+                }
+            } finally {
+                resetState();
+            }
+            return;
+        }
         if (scheduledLocateCompletion != null) {
             var completion = scheduledLocateCompletion;
             var failure = dashboardFailure;

@@ -44,6 +44,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.HashSet;
+import java.util.Set;
 
 public final class MobCapScreen extends TScreenPlus {
     private static final List<String> CATEGORIES = Arrays.stream(MobCategory.values())
@@ -76,15 +78,15 @@ public final class MobCapScreen extends TScreenPlus {
     private @Nullable TLabelElement itemTypesLabel;
     private boolean profileMode;
     private boolean locateMode;
-    private boolean hotspotMode;
-    private String hotspotThreshold = "2.0";
-    private double startedHotspotThreshold;
+    private boolean hotspotTab;
     private long hotspotRequestId;
     private boolean hotspotPending;
     private boolean hotspotRunning;
     private int hotspotAckTicks;
     private Point2d hotspotScroll = Point2d.ZERO;
-    private @Nullable HotspotNetworking.Response hotspotResult;
+    private @Nullable List<HotspotAccumulator.Chunk> hotspotResult;
+    private final HotspotAccumulator hotspotPages = new HotspotAccumulator();
+    private final Set<Integer> expandedHotspots = new HashSet<>();
     private @Nullable Component hotspotMessage;
     private @Nullable TButtonWidget hotspotStartButton;
     private @Nullable TButtonWidget hotspotFallback;
@@ -232,7 +234,7 @@ public final class MobCapScreen extends TScreenPlus {
                         ProfileNetworking.Status.STARTED, 0, false, false, 0, 0, List.of()));
             }
         });
-        ClientPlayNetworking.registerGlobalReceiver(HotspotNetworking.Response.TYPE, (response, context) -> {
+        ClientPlayNetworking.registerGlobalReceiver(HotspotNetworking.CombinedResponse.TYPE, (response, context) -> {
             if (active != null && active.hotspotPending && active.hotspotRequestId == response.id())
                 active.handleHotspotResponse(response);
         });
@@ -254,7 +256,7 @@ public final class MobCapScreen extends TScreenPlus {
     protected void initCallback() {
         page = new TPanelElement();
         add(page);
-        boolean horizontal = chunkTab || (entityTab && profileMode);
+        boolean horizontal = chunkTab || hotspotTab || (entityTab && profileMode);
         page.setBounds(new UDim2(0, 0, 0, 0), new UDim2(1, -10, 1, horizontal ? -10 : 0));
         anchorScrollOrigin(page);
         scrollbar = new TScrollBarWidget.Flat(page, TScrollBarWidget.ScrollDirection.VERTICAL);
@@ -272,18 +274,18 @@ public final class MobCapScreen extends TScreenPlus {
         refresh.tooltipProperty().set(element -> TTooltip.of(
                 Component.translatable("entity-detective.dashboard.refresh")), MobCapScreen.class);
         refresh.setBounds(20, 10, 20, 20);
-        refresh.enabledProperty().set(!entityTab || (!profileMode && !hotspotMode), MobCapScreen.class);
+        refresh.enabledProperty().set(!hotspotTab && (!entityTab || !profileMode), MobCapScreen.class);
         refresh.eClicked.addListener(ignored -> {
             queueAvailableTypes(false, true);
             queueRefresh(false);
         });
         page.addRel(refresh);
 
-        int tabWidth = Math.min(100, Math.max(50, (page.getBounds().width - 60) / 4));
+        int tabWidth = Math.min(100, Math.max(45, (page.getBounds().width - 64) / 5));
         var tab = new TButtonWidget();
         tab.getLabel().setText(Component.translatable("entity-detective.mob.tab"));
         tab.setBounds(44, 10, tabWidth, 20);
-        tab.enabledProperty().set(entityTab || itemTab || chunkTab, MobCapScreen.class);
+        tab.enabledProperty().set(entityTab || itemTab || chunkTab || hotspotTab, MobCapScreen.class);
         tab.eClicked.addListener(ignored -> switchTab(0));
         page.addRel(tab);
 
@@ -305,8 +307,18 @@ public final class MobCapScreen extends TScreenPlus {
         chunksTab.enabledProperty().set(!chunkTab, MobCapScreen.class);
         chunksTab.eClicked.addListener(ignored -> switchTab(3));
         page.addRel(chunksTab);
+        var hotspotsTab = new TButtonWidget();
+        hotspotsTab.getLabel().setText(Component.translatable("entity-detective.hotspot.title"));
+        hotspotsTab.setBounds(60 + 4 * tabWidth, 10, tabWidth, 20);
+        hotspotsTab.enabledProperty().set(!hotspotTab, MobCapScreen.class);
+        hotspotsTab.eClicked.addListener(ignored -> switchTab(4));
+        page.addRel(hotspotsTab);
 
         int dropdownWidth = Math.max(100, (page.getBounds().width - 50) / 2);
+        if (hotspotTab) {
+            initHotspot();
+            return;
+        }
         if (chunkTab) {
             initChunks(dropdownWidth);
             return;
@@ -319,10 +331,6 @@ public final class MobCapScreen extends TScreenPlus {
             addEntityModeDropdown(30 + dropdownWidth, dropdownWidth);
             if (profileMode) {
                 initProfile(dropdownWidth);
-                return;
-            }
-            if (hotspotMode) {
-                initHotspot();
                 return;
             }
             if (locateMode) {
@@ -509,70 +517,46 @@ public final class MobCapScreen extends TScreenPlus {
         var summary = new Choice<>(0, Component.translatable("entity-detective.entity.summary"));
         var profile = new Choice<>(1, Component.translatable("entity-detective.profile.title"));
         var locate = new Choice<>(2, Component.translatable("entity-detective.locate.title"));
-        var hotspot = new Choice<>(3, Component.translatable("entity-detective.hotspot.title"));
-        var dropdown = new TDropdownWidget<>(profileMode ? profile : locateMode ? locate : hotspotMode ? hotspot : summary);
+        var dropdown = new TDropdownWidget<>(profileMode ? profile : locateMode ? locate : summary);
         dropdown.getEntries().add(summary);
         dropdown.getEntries().add(profile);
         dropdown.getEntries().add(locate);
-        dropdown.getEntries().add(hotspot);
         dropdown.setBounds(x, 46, width, 20);
         dropdown.selectedEntryProperty().addChangeListener((property, previous, selected) -> {
-            if (selected != null && selected.value() != (profileMode ? 1 : locateMode ? 2 : hotspotMode ? 3 : 0))
+            if (selected != null && selected.value() != (profileMode ? 1 : locateMode ? 2 : 0))
                 switchEntityMode(selected.value());
         });
         page.addRel(dropdown);
     }
 
     private void initHotspot() {
-        addLabel(20, 33, "entity-detective.hotspot.threshold_label", 150);
-        var thresholdInput = new TTextFieldWidget();
-        thresholdInput.setBounds(20, 46, 90, 20);
-        thresholdInput.textProperty().set(hotspotThreshold, MobCapScreen.class);
-        thresholdInput.textProperty().addChangeListener((property, previous, value) -> {
-            hotspotThreshold = value;
-            updateHotspotFallback();
-        });
-        page.addRel(thresholdInput);
         hotspotStartButton = new TButtonWidget();
-        hotspotStartButton.setBounds(20, 76, 100, 20);
+        hotspotStartButton.setBounds(20, 46, 100, 20);
         hotspotStartButton.getLabel().setText(Component.translatable("entity-detective.profile.start"));
         hotspotStartButton.enabledProperty().set(!hotspotPending, MobCapScreen.class);
         hotspotStartButton.eClicked.addListener(ignored -> startHotspot());
         page.addRel(hotspotStartButton);
         hotspotFallback = new TButtonWidget();
-        hotspotFallback.setBounds(130, 76, 160, 20);
+        hotspotFallback.setBounds(130, 46, 160, 20);
         hotspotFallback.getLabel().setText(Component.translatable("entity-detective.dashboard.chat_fallback"));
         hotspotFallback.eClicked.addListener(ignored -> runHotspotFallback());
         page.addRel(hotspotFallback);
-        initResults(104);
+        initResults(74);
         renderHotspot();
         updateHotspotFallback();
         page.scrollAmountProperty().set(hotspotScroll, MobCapScreen.class);
     }
 
-    static @Nullable Double parseHotspotThreshold(String value) {
-        try {
-            double threshold = Double.parseDouble(value);
-            return HotspotNetworking.validThreshold(threshold) ? threshold : null;
-        } catch (NumberFormatException e) {
-            return null;
-        }
-    }
-
-    private @Nullable String hotspotCommand() {
-        var threshold = parseHotspotThreshold(hotspotThreshold);
-        return threshold == null ? null : "entitydetective hotspot " + java.math.BigDecimal.valueOf(threshold).toPlainString();
-    }
-
     private void updateHotspotFallback() {
         if (hotspotFallback != null) hotspotFallback.visibleProperty().set(
-                !ClientPlayNetworking.canSend(HotspotNetworking.Request.TYPE) && hasChatCommand(hotspotCommand()),
+                !ClientPlayNetworking.canSend(HotspotNetworking.CombinedRequest.TYPE)
+                        && hasChatCommand("entitydetective hotspot"),
                 MobCapScreen.class);
     }
 
     private void runHotspotFallback() {
         var connection = getClient().getConnection();
-        String command = hotspotCommand();
+        String command = "entitydetective hotspot";
         if (connection != null && hasChatCommand(command)) {
             connection.sendCommand(command);
             close();
@@ -585,82 +569,141 @@ public final class MobCapScreen extends TScreenPlus {
 
     private void startHotspot() {
         if (hotspotPending) return;
-        var threshold = parseHotspotThreshold(hotspotThreshold);
-        if (threshold == null) {
-            hotspotMessage = Component.translatable("entity-detective.hotspot.invalid_threshold");
-            hotspotResult = null;
-            renderHotspot();
-            return;
-        }
-        if (!ClientPlayNetworking.canSend(HotspotNetworking.Request.TYPE)) {
-            hotspotMessage = Component.translatable("entity-detective.dashboard.unavailable");
+        if (!ClientPlayNetworking.canSend(HotspotNetworking.CombinedRequest.TYPE)) {
+            hotspotMessage = Component.translatable("entity-detective.hotspot.unsupported");
             hotspotResult = null;
             renderHotspot();
             updateHotspotFallback();
             return;
         }
-        startedHotspotThreshold = threshold;
         hotspotRequestId = ++nextRequestId;
         hotspotPending = true;
         hotspotRunning = false;
         hotspotAckTicks = 200;
         hotspotResult = null;
+        hotspotPages.clear();
+        expandedHotspots.clear();
         hotspotMessage = Component.translatable("entity-detective.hotspot.starting");
         if (hotspotStartButton != null) hotspotStartButton.enabledProperty().set(false, MobCapScreen.class);
         renderHotspot();
-        ClientPlayNetworking.send(new HotspotNetworking.Request(hotspotRequestId, threshold));
+        ClientPlayNetworking.send(new HotspotNetworking.CombinedRequest(hotspotRequestId));
     }
 
-    private void handleHotspotResponse(HotspotNetworking.Response response) {
+    private void handleHotspotResponse(HotspotNetworking.CombinedResponse response) {
         if (response.status() == HotspotNetworking.Status.STARTED) {
             hotspotRunning = true;
             hotspotAckTicks = 0;
             hotspotMessage = Component.translatable("entity-detective.hotspot.running");
+        } else if (response.status() == HotspotNetworking.Status.OK) {
+            try {
+                if (!hotspotPages.add(response)) return;
+                hotspotResult = hotspotPages.result();
+                hotspotMessage = null;
+            } catch (IllegalArgumentException e) {
+                hotspotResult = null;
+                hotspotMessage = Component.translatable("entity-detective.dashboard.error");
+            }
+            hotspotPending = false;
+            hotspotRunning = false;
+            hotspotAckTicks = 0;
         } else {
             hotspotPending = false;
             hotspotRunning = false;
             hotspotAckTicks = 0;
-            hotspotResult = response.status() == HotspotNetworking.Status.OK ? response : null;
-            hotspotMessage = response.status() == HotspotNetworking.Status.OK ? null : Component.translatable(switch (response.status()) {
+            hotspotResult = null;
+            hotspotMessage = Component.translatable(switch (response.status()) {
                 case BUSY -> "entity-detective.profile.busy";
                 case DENIED -> "entity-detective.dashboard.denied";
                 case COOLDOWN -> "entity-detective.dashboard.cooldown";
-                case INVALID -> "entity-detective.hotspot.invalid_threshold";
                 default -> "entity-detective.dashboard.error";
             });
         }
-        if (isOpen() && entityTab && hotspotMode) {
+        if (isOpen() && hotspotTab) {
             if (hotspotStartButton != null) hotspotStartButton.enabledProperty().set(!hotspotPending, MobCapScreen.class);
             renderHotspot();
         }
     }
 
     private void renderHotspot() {
+        Point2d scroll = page.scrollAmountProperty().get();
         clearResults();
         int y = 8;
         if (hotspotResult == null) {
             y = addLine(hotspotMessage != null ? hotspotMessage
                     : Component.translatable("entity-detective.hotspot.initial"), y);
-        } else if (hotspotResult.rows().isEmpty()) {
-            y = addLine(Component.translatable("entity-detective.hotspot.no_results", startedHotspotThreshold), y);
+        } else if (hotspotResult.isEmpty()) {
+            y = addLine(Component.translatable("entity-detective.hotspot.no_results"), y);
         } else {
-            y = addLine(Component.translatable("entity-detective.hotspot.result_header", startedHotspotThreshold), y);
-            for (var row : hotspotResult.rows()) {
-                var color = row.mspt() < 5 ? ChatFormatting.GREEN
-                        : row.mspt() < 15 ? ChatFormatting.YELLOW : ChatFormatting.RED;
-                y = addProfileLine(Component.translatable("entity-detective.hotspot.cost",
-                        String.format(Locale.ROOT, "%.3f", row.mspt()), row.count(), row.type()).withStyle(color), y);
-                String coords = "(" + row.chunkX() + ", " + row.chunkZ() + ")";
+            y = addLine(Component.translatable("entity-detective.hotspot.result_header"), y);
+            for (int i = 0; i < hotspotResult.size(); i++) {
+                var row = hotspotResult.get(i);
+                final int index = i;
+                boolean expanded = expandedHotspots.contains(index);
+                var toggle = new TButtonWidget();
+                toggle.setBounds(8, y, 20, 18);
+                toggle.getLabel().setText(Component.literal(expanded ? "-" : "+"));
+                toggle.eClicked.addListener(ignored -> {
+                    if (!expandedHotspots.add(index)) expandedHotspots.remove(index);
+                    renderHotspot();
+                });
+                results.addRel(toggle);
+                toggle.clearAndInit();
+                String prefix = String.format(Locale.ROOT, "%.3f MSPT  ", row.nanos() / 20_000_000.0);
+                String coords = "(" + row.x() + ", " + row.z() + ")";
+                int neededWidth = 40 + getClient().font.width(prefix + coords + "  " + row.dimension());
+                var bounds = results.getBounds();
+                if (neededWidth > bounds.width)
+                    results.setBounds(bounds.x, bounds.y, neededWidth, bounds.height);
                 boolean sameDimension = getClient().player != null
                         && row.dimension().equals(getClient().player.level().dimension().identifier().toString());
+                var label = new TLabelElement(Component.literal(prefix));
+                label.setBounds(32, y, getClient().font.width(prefix), 18);
+                results.addRel(label);
+                int linkX = 32 + getClient().font.width(prefix);
+                var linkLabel = new TLabelElement(Component.literal(coords).withStyle(sameDimension
+                        ? ChatFormatting.GREEN : ChatFormatting.GRAY));
+                linkLabel.setBounds(0, 0, getClient().font.width(coords), 18);
                 if (sameDimension) {
                     String tp = String.format(Locale.ROOT, "/tp @s %d ~ %d",
-                            row.chunkX() * 16L + 8, row.chunkZ() * 16L + 8);
-                    y = addLinkedLine("Chunk ", coords, "  " + row.dimension(), y, tp);
-                } else y = addLine(Component.literal(row.dimension() + "  " + coords), y);
+                            row.x() * 16L + 8, row.z() * 16L + 8);
+                    var link = new ProfileLinkWidget();
+                    link.setBounds(linkX, y, getClient().font.width(coords), 18);
+                    link.addRel(linkLabel);
+                    link.eClicked.addListener(ignored -> getClient().gui.setScreen(new ChatScreen(tp, false)));
+                    results.addRel(link);
+                } else {
+                    linkLabel.setBounds(linkX, y, getClient().font.width(coords), 18);
+                    results.addRel(linkLabel);
+                }
+                var dim = new TLabelElement(Component.literal("  " + row.dimension()).withStyle(ChatFormatting.GRAY));
+                dim.setBounds(linkX + getClient().font.width(coords), y, getClient().font.width("  " + row.dimension()), 18);
+                results.addRel(dim);
+                y += 20;
+                if (expanded) {
+                    for (var contributor : row.contributors()) {
+                        String category = switch (contributor.kind()) {
+                            case BLOCK_ENTITY -> "block_entity";
+                            case SCHEDULED_BLOCK -> "scheduled_block";
+                            case SCHEDULED_FLUID -> "scheduled_fluid";
+                            default -> "entity";
+                        };
+                        var color = switch (contributor.kind()) {
+                            case BLOCK_ENTITY -> ChatFormatting.AQUA;
+                            case SCHEDULED_BLOCK -> ChatFormatting.GOLD;
+                            case SCHEDULED_FLUID -> ChatFormatting.GREEN;
+                            default -> ChatFormatting.LIGHT_PURPLE;
+                        };
+                        y = addLine(Component.translatable("entity-detective.hotspot.contributor",
+                                String.format(Locale.ROOT, "%.3f", contributor.nanos() / 20_000_000.0),
+                                Component.translatable("entity-detective.profile.category." + category),
+                                contributor.type(), contributor.count()).withStyle(color), y);
+                    }
+                    if (row.truncated()) y = addLine(Component.translatable("entity-detective.hotspot.truncated"), y);
+                }
             }
         }
         finishResults(y);
+        page.scrollAmountProperty().set(scroll, MobCapScreen.class);
     }
 
     private void initLocate(int width) {
@@ -1312,12 +1355,12 @@ public final class MobCapScreen extends TScreenPlus {
     }
 
     private void switchTab(int tab) {
-        if ((tab == 0 && !entityTab && !itemTab && !chunkTab) || (tab == 1 && entityTab)
-                || (tab == 2 && itemTab) || (tab == 3 && chunkTab)) return;
+        if ((tab == 0 && !entityTab && !itemTab && !chunkTab && !hotspotTab) || (tab == 1 && entityTab)
+                || (tab == 2 && itemTab) || (tab == 3 && chunkTab) || (tab == 4 && hotspotTab)) return;
         if (entityTab && profileMode) {
             profileScroll = page.scrollAmountProperty().get();
         }
-        else if (entityTab && hotspotMode) hotspotScroll = page.scrollAmountProperty().get();
+        else if (hotspotTab) hotspotScroll = page.scrollAmountProperty().get();
         else if (entityTab && locateMode) locateView = captureView();
         else if (entityTab) entityView = captureView();
         else if (itemTab && itemLocateMode) itemLocateView = captureView();
@@ -1330,11 +1373,12 @@ public final class MobCapScreen extends TScreenPlus {
         entityTab = tab == 1;
         itemTab = tab == 2;
         chunkTab = tab == 3;
+        hotspotTab = tab == 4;
         var next = entityTab ? (locateMode ? locateView : entityView)
                 : itemTab ? (itemLocateMode ? itemLocateView : itemView) : chunkTab ? chunkView : mobView;
         restoreView(next);
         clearAndInit();
-        if ((!entityTab || (!profileMode && !hotspotMode)) && (next == null || next.pending())) queueRefresh(false);
+        if (!hotspotTab && (!entityTab || !profileMode) && (next == null || next.pending())) queueRefresh(false);
     }
 
     private ViewState captureView() {
@@ -1379,6 +1423,7 @@ public final class MobCapScreen extends TScreenPlus {
         entityTab = false;
         itemTab = true;
         chunkTab = false;
+        hotspotTab = false;
         itemLocateMode = false;
         restoreView(null);
         refreshOnOpen = false;
@@ -1388,7 +1433,6 @@ public final class MobCapScreen extends TScreenPlus {
 
     private void switchEntityMode(int mode) {
         if (profileMode) profileScroll = page.scrollAmountProperty().get();
-        else if (hotspotMode) hotspotScroll = page.scrollAmountProperty().get();
         else if (locateMode) locateView = captureView();
         else entityView = captureView();
         waitingTicks = 0;
@@ -1396,11 +1440,10 @@ public final class MobCapScreen extends TScreenPlus {
         invalidateAvailableTypes();
         profileMode = mode == 1;
         locateMode = mode == 2;
-        hotspotMode = mode == 3;
         var next = locateMode ? locateView : entityView;
-        if (!profileMode && !hotspotMode) restoreView(next);
+        if (!profileMode) restoreView(next);
         clearAndInit();
-        if (!profileMode && !hotspotMode && (next == null || next.pending())) queueRefresh(false);
+        if (!profileMode && (next == null || next.pending())) queueRefresh(false);
     }
 
     private void openLocate(String type, MobQueryOptions.Scope sourceScope, int sourceRange, boolean blockOnly,
@@ -1417,7 +1460,6 @@ public final class MobCapScreen extends TScreenPlus {
         scheduler.cancel();
         invalidateAvailableTypes();
         profileMode = false;
-        hotspotMode = false;
         locateMode = true;
         locateType = type;
         locateBlockOnly = blockOnly;
@@ -1978,7 +2020,7 @@ public final class MobCapScreen extends TScreenPlus {
         }
         if (hotspotPending && !hotspotRunning && hotspotAckTicks > 0 && --hotspotAckTicks == 0) {
             hotspotMessage = Component.translatable("entity-detective.hotspot.ack_timeout");
-            if (entityTab && hotspotMode) renderHotspot();
+            if (hotspotTab) renderHotspot();
         }
         if (typesPending && typesWaitTicks > 0 && --typesWaitTicks == 0) {
             typesPending = false;
@@ -1994,7 +2036,7 @@ public final class MobCapScreen extends TScreenPlus {
     @Override
     protected void closeCallback() {
         if (entityTab && profileMode) profileScroll = page.scrollAmountProperty().get();
-        else if (entityTab && hotspotMode) hotspotScroll = page.scrollAmountProperty().get();
+        else if (hotspotTab) hotspotScroll = page.scrollAmountProperty().get();
         else savedScroll = page.scrollAmountProperty().get();
         if (waitingTicks > 0 || scheduler.isPending()) refreshOnOpen = true;
         waitingTicks = 0;

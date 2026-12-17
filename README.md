@@ -43,10 +43,9 @@ A [Fabric](https://fabricmc.net/) mod for Minecraft that gives admins server-sid
             Flags: --lazy-only, --world, --detail
             Range: --range <chunks> [--lazy-only] [--detail]
 
-├── hotspot                    — 20-tick scan across all loaded dimensions; reports up to 5 entity-cost
-│                                chunks sorted by MSPT, with dominant entity type and average count
-│                                Colour-coded green (<5 ms) / yellow (5–15 ms) / red (≥15 ms)
-│                                Chunks below 2 ms are filtered out. Chunk coords are clickable /tp links.
+├── hotspot                    — 20-tick scan across all loaded dimensions; reports the top 10 chunks
+│                                by combined entity, block entity, scheduled block and fluid tick MSPT
+│                                Chunk coords suggest /tp in the current dimension.
 │
 └── chunks [loaders|stasis] [--hasmobs] — Detect active chunk loaders across all dimensions
         Portal loaders shown as paired OW ↔ Nether lines; stasis chambers listed separately
@@ -70,9 +69,10 @@ A [Fabric](https://fabricmc.net/) mod for Minecraft that gives admins server-sid
 Install Entity Detective and [TCDCommons API 5.11.0 for Minecraft 26.4](https://modrinth.com/project/Eldc1g37) on the client, and Entity Detective on the server. TCDCommons is not required on a dedicated server. Press **F10** to open the dashboard; change the binding in Controls if needed. Earlier dashboard builds may retain their saved binding.
 
 - **Mobs:** View mob caps and filtered mob counts.
-- **Entities:** Browse summaries, locate entities and block entities, profile ticking costs, or run a hotspot scan. Profiling supports a dimension, range, or selected player. Hotspots rank each chunk by its dominant entity type, not its combined cost.
+- **Entities:** Browse summaries, locate entities and block entities, and profile ticking costs. Profiling supports a dimension, range, or selected player.
 - **Items:** Summarize or locate dropped items by type and dimension.
 - **Chunks:** View portal loaders and stasis chambers. **Has lazy mobs** is enabled by default; turn it off to see all loaders, or use `--hasmobs` with chunk commands in chat.
+- **Hotspot:** Scan all loaded dimensions for the ten chunks with the highest combined measured MSPT. Expand a chunk to see contributions grouped by category and type, with the number of observed updates during the 20-tick sample. Random ticks are not included.
 
 Use the controls to filter results, and the circular arrow to refresh. Locate dropdowns show matching entity and block-entity types currently loaded on the server, plus scheduled tick types from the latest profile. Clicking a summary or profile result opens its Locate view. Clicking `minecraft:item` in a profile opens the Items summary instead. Highlighted coordinates in your current dimension suggest a teleport command.
 
@@ -155,36 +155,35 @@ Coordinates are **green and clickable** when you are in the matching dimension, 
 
 ---
 
+## What's new in Entity Detective 3.1.1
+
+### `/entitydetective hotspot` — Chunk cost hotspot scanner
+
+Identifies the most expensive measured chunks across all loaded dimensions:
+
+- Runs a **20-tick sample** of entities, block entities, scheduled block ticks and scheduled fluid ticks
+- Reports up to **10 chunks** sorted by their combined MSPT, with no minimum threshold
+- Chunk coordinates are **clickable `/tp` suggestions** in the current dimension
+- The Hotspot dashboard tab expands each chunk into its type-level contributors
+
+```
+/entitydetective hotspot
+```
+```
+-- Top chunk hotspots (20 tick sample) --
+  8.300 MSPT  [12, -4]  minecraft:overworld
+  4.100 MSPT  [-80, 128]  minecraft:overworld
+  2.700 MSPT  [74, -1]  minecraft:the_nether
+```
+
+---
+
 ## What's new in Entity Detective 3.0.0
 
 - The optional client dashboard adds Mobs, Entities, Items and Chunks tabs, with filtering, profiling, hotspot scans, loaded-type lookup and teleport suggestions.
 - Press **F10** to open the dashboard; the key is configurable in Controls. Install Entity Detective and TCDCommons API on the client and Entity Detective on the server.
 - Use `--hasmobs` with chunk commands to filter for loaders with lazy mobs. The dashboard enables this filter by default.
 - Server-side chat commands remain available without a client mod or TCDCommons.
-
----
-
-## What's new in Entity Detective 2.6.1
-
-### `/entitydetective hotspot` — Entity cost hotspot scanner
-
-New command that identifies the most expensive entity chunks across all loaded dimensions in one shot:
-
-- Runs a **20-tick sample** covering all entities in all loaded dimensions simultaneously
-- Reports up to **5 chunks** sorted by MSPT cost, each showing the dominant entity type and average count
-- **Colour-coded** output: green <5 ms, yellow 5–15 ms, red ≥15 ms per tick
-- Chunks below 2 ms are filtered out to reduce noise
-- Chunk coordinates are **clickable `/tp` suggestions**
-
-```
-/entitydetective hotspot
-```
-```
--- Entity Hotspots (20 tick sample) --
-  [  12,  -4]  overworld      312 x  minecraft:item           8.3 ms
-  [ -80, 128]  overworld       18 x  minecraft:armor_stand    4.1 ms
-  [  74,  -1]  nether           6 x  minecraft:piglin          2.7 ms
-```
 
 ---
 

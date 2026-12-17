@@ -54,6 +54,7 @@ public class EntityDetective implements ModInitializer {
 		});
 		ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
 			EntityProfiler.INSTANCE.cancelScheduledLocate();
+			EntityProfiler.INSTANCE.cancelCombinedHotspot();
 			EntityProfiler.INSTANCE.cancelDashboard(null, null);
 			ProfileTypeNetworking.clearCooldowns();
 			AvailableTypeNetworking.clearCooldowns();
