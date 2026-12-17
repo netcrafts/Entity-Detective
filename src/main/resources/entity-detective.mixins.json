@@ -6,7 +6,6 @@
 		"BlockEntityTickMixin",
 		"ChunkMapMixin",
 		"DistanceManagerAccessor",
-		"EntityRideTickMixin",
 		"EntityTickMixin",
 		"TicketStorageAccessor"
 	],

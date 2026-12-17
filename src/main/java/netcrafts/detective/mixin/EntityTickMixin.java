@@ -1,62 +1,46 @@
 package netcrafts.detective.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.level.Level;
-
+import netcrafts.detective.query.EntityProfiler;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-import netcrafts.detective.query.EntityProfiler;
-
-import java.util.function.Consumer;
-
-/**
- * Hooks into Level.guardEntityTick to time individual entity ticks for
- * EntityProfiler. One start-time field per Level instance ensures timing
- * is correct when multiple dimensions are loaded (serial tick per level).
- *
- * Supports two profiling modes:
- * <ul>
- *   <li>Single-type: gate is {@link EntityProfiler#shouldTime} — type match, optional range.</li>
- *   <li>All-types: gate is {@link EntityProfiler#shouldTime} — any entity within range.</li>
- * </ul>
- *
- * The TAIL injection records into either {@link EntityProfiler#record} (single-type,
- * keyed by dimension) or {@link EntityProfiler#recordByType} (all-types, keyed by type).
- *
- * Injection technique adapted from fabric-carpet's Level_tickMixin.
- * @see <a href="https://github.com/gnembon/fabric-carpet">fabric-carpet</a>
- */
-@SuppressWarnings("null")
-@Mixin(Level.class)
+@Mixin(ServerLevel.class)
 public abstract class EntityTickMixin {
 
-    @Unique
-    private long detectiveEntityTickStart = 0L;
-
-    @Inject(method = "guardEntityTick", at = @At("HEAD"))
-    private <T extends Entity> void detectiveStartEntityTick(Consumer<T> consumer, T entity, CallbackInfo ci) {
-        if (EntityProfiler.INSTANCE.shouldTime(entity, (Level) (Object) this)) {
-            detectiveEntityTickStart = System.nanoTime();
-        }
+    @WrapOperation(method = "tickNonPassenger", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/world/entity/Entity;tick()V"))
+    private void detectiveTickEntity(Entity entity, Operation<Void> original) {
+        detectiveMeasureTick(entity, original);
     }
 
-    @Inject(method = "guardEntityTick", at = @At("TAIL"))
-    private <T extends Entity> void detectiveEndEntityTick(Consumer<T> consumer, T entity, CallbackInfo ci) {
-        if (detectiveEntityTickStart == 0L) return;
-        long elapsed = System.nanoTime() - detectiveEntityTickStart;
-        detectiveEntityTickStart = 0L;
+    @WrapOperation(method = "tickPassenger", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/world/entity/Entity;rideTick()V"))
+    private void detectiveTickPassenger(Entity entity, Operation<Void> original) {
+        detectiveMeasureTick(entity, original);
+    }
+
+    @Unique
+    private void detectiveMeasureTick(Entity entity, Operation<Void> original) {
+        ServerLevel world = (ServerLevel) (Object) this;
         EntityProfiler profiler = EntityProfiler.INSTANCE;
+        if (!profiler.shouldTime(entity, world)) {
+            original.call(entity);
+            return;
+        }
+        long start = System.nanoTime();
+        original.call(entity);
+        long elapsed = System.nanoTime() - start;
         if (profiler.isHotspotMode()) {
-            profiler.recordHotspot(entity, (Level) (Object) this, elapsed);
+            profiler.recordHotspot(entity, world, elapsed);
         } else if (profiler.isAllTypesMode()) {
             profiler.recordByType(entity.getType(), elapsed);
         } else {
-            profiler.recordTick((Level) (Object) this, elapsed);
+            profiler.recordTick(world, elapsed);
         }
     }
 }
-

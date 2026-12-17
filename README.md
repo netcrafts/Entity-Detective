@@ -222,9 +222,11 @@ Profile results for modded entity and block entity types now show a `[modid]` pr
 
 ### Profiling passenger entities
 
-Entity Detective's entity profiler separately records passenger ticks that call the base `Entity.rideTick` method, such as villagers riding minecarts. In the inspected fabric-carpet v26.1 source, the per-entity profiler does not record passengers as separate entity rows; their tick time is included in the vehicle's measurement instead. This comparison applies to that Carpet version, not necessarily later versions.
+Entity and block-entity profiling measures server-side ticks only, including in singleplayer.
 
-Entity Detective's vehicle timing also includes its passengers, while passenger ticks are recorded separately. Consequently, when both are included in an all-types profile, passenger time can be counted twice in the total MSPT. The separate passenger row improves visibility, but does not make the overall timing necessarily more accurate.
+Entity Detective times server-side entity `tick` and passenger `rideTick` calls separately, including overrides. Passenger traversal is outside the vehicle's measured call, so its time is not counted twice. The measurements do not include surrounding work such as `commonTick` or passenger traversal.
+
+In the inspected fabric-carpet v26.1 source, the per-entity profiler instead includes passenger work in the vehicle's measurement; this comparison does not necessarily apply to later Carpet versions.
 
 ### Chunk loaders
 

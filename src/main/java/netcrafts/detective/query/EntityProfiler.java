@@ -7,6 +7,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -215,6 +216,7 @@ public class EntityProfiler {
      * This is the single gate called from {@link netcrafts.detective.mixin.EntityTickMixin}.
      */
     public boolean shouldTime(Entity entity, Level world) {
+        if (!(world instanceof ServerLevel)) return false;
         if (!active) return false;
         if (hotspotMode) return true; // all entities, all dimensions
         if (allTypesMode) {
@@ -252,9 +254,8 @@ public class EntityProfiler {
      * Called from {@link netcrafts.detective.mixin.BlockEntityTickMixin} — hot path.
      */
     public boolean shouldTimeBE(BlockEntity be) {
-        if (!active) return false;
         Level world = be.getLevel();
-        if (world == null) return false;
+        if (!(world instanceof ServerLevel) || !active) return false;
         if (allTypesMode) {
             if (targetDim != null && !world.dimension().equals(targetDim)) return false;
             if (chunkRange < 0 || targetDim == null) return true; // whole-dim or global mode
